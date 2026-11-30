@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import TeamForm from '../TeamForm'
 
 
-const API = 'http://localhost:3000'
+const API = 'http://localhost:4000'
 
 type Team = { id: number; name: string }
 type Match = {

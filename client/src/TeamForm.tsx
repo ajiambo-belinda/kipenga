@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
-const API = 'http://localhost:3000'
+const API = 'http://localhost:4000'
 
 type Team = { id: number; name: string }
 type Result = 'W' | 'D' | 'L'

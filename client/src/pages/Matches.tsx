@@ -27,7 +27,7 @@ const tabs = [
 
 async function fetchFixtures(date: string): Promise<Fixture[]> {
   const res = await fetch(
-    `http://localhost:3000/api/fixtures?date=${date}&offset=${hoursAheadOfUtc}`,
+    `http://localhost:4000/api/fixtures?date=${date}&offset=${hoursAheadOfUtc}`,
   )
   if (!res.ok) throw new Error('Could not load matches')
   return res.json()
