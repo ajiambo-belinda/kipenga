@@ -5,6 +5,7 @@ import helmet from 'helmet'
 import { prisma } from './db.js'
 import { getHeadToHead } from './analysis/headToHead.js'
 import { getTeamForm, getSeasonSummaries } from './analysis/teamForm.js'
+import { startAutoSync } from './jobs/autoSync.js'
 
 const app = express()
 
@@ -156,7 +157,8 @@ app.get('/api/stats/seasons', async (_req, res) => {
   )
 })
 
-const port = Number(process.env.PORT ?? 3000)
+const port = Number(process.env.PORT ?? 4000)
 app.listen(port, () => {
   console.log(`API running on http://localhost:${port}`)
+  startAutoSync()
 })

@@ -1,9 +1,8 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import ChartCard from '../components/ChartCard'
 import TeamForm from '../TeamForm'
-
-
-const API = 'http://localhost:4000'
+import { getJson } from '../lib/api'
 
 type Team = { id: number; name: string }
 type Match = {
@@ -25,12 +24,6 @@ type HeadToHead = {
   matches: Match[]
 }
 
-async function getJson<T>(path: string): Promise<T> {
-  const res = await fetch(`${API}${path}`)
-  if (!res.ok) throw new Error('Request failed')
-  return res.json()
-}
-
 function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString('en-GB', {
     day: 'numeric',
@@ -42,30 +35,65 @@ function formatDate(iso: string) {
 
 function MatchTable({ matches }: { matches: Match[] }) {
   return (
-    <table>
-      <thead>
-        <tr>
-          <th>Date</th>
-          <th>Home</th>
-          <th>Score</th>
-          <th>Away</th>
-        </tr>
-      </thead>
-      <tbody>
-        {matches.map((m) => (
-          <tr key={m.id}>
-            <td>{formatDate(m.matchDate)}</td>
-            <td>{m.homeTeam.name}</td>
-            <td>
-              {m.homeGoals === null || m.awayGoals === null
-                ? 'v'
-                : `${m.homeGoals} - ${m.awayGoals}`}
-            </td>
-            <td>{m.awayTeam.name}</td>
+    <div className="overflow-x-auto">
+      <table className="m-0 w-full border-0">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Home</th>
+            <th>Score</th>
+            <th>Away</th>
           </tr>
+        </thead>
+        <tbody>
+          {matches.map((m) => (
+            <tr key={m.id}>
+              <td>{formatDate(m.matchDate)}</td>
+              <td className="font-semibold">{m.homeTeam.name}</td>
+              <td className="font-display font-bold">
+                {m.homeGoals === null || m.awayGoals === null ? 'v' : `${m.homeGoals} - ${m.awayGoals}`}
+              </td>
+              <td className="font-semibold">{m.awayTeam.name}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function TeamSelect({
+  label,
+  value,
+  onChange,
+  teams,
+}: {
+  label: string
+  value: string
+  onChange: (v: string) => void
+  teams: Team[]
+}) {
+  return (
+    <label className="flex flex-col gap-1">
+      {label}
+      <select value={value} onChange={(e) => onChange(e.target.value)} className="min-w-52">
+        <option value="">Choose a team</option>
+        {teams.map((t) => (
+          <option key={t.id} value={t.id}>
+            {t.name}
+          </option>
         ))}
-      </tbody>
-    </table>
+      </select>
+    </label>
+  )
+}
+
+function Tally({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="rounded-xl border border-line bg-page px-4 py-3 text-center">
+      <p className="m-0 font-display text-3xl font-bold leading-none">{value}</p>
+      <p className="m-0 mt-1 text-sm text-muted">{label}</p>
+    </div>
   )
 }
 
@@ -94,59 +122,54 @@ export default function Analysis() {
   if (teams.isLoading || latest.isLoading) return <p>Loading...</p>
   if (teams.error || latest.error) return <p>Something went wrong. Is the server running?</p>
 
-  return (
-    <main className="mx-auto max-w-5xl p-6">
-      <h1>Kipenga</h1>
-      
+  const teamList = teams.data ?? []
 
-      <h2>Head to head</h2>
+  return (
+    <div className="space-y-6">
       <div>
-        <label>
-          Team A{' '}
-          <select value={teamA} onChange={(e) => setTeamA(e.target.value)}>
-            <option value="">Choose a team</option>
-            {teams.data?.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </select>
-        </label>{' '}
-        <label>
-          Team B{' '}
-          <select value={teamB} onChange={(e) => setTeamB(e.target.value)}>
-            <option value="">Choose a team</option>
-            {teams.data?.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <h1 className="mb-0">Match analysis</h1>
+        <p className="text-sm text-muted">Compare teams and see how they are performing.</p>
       </div>
 
-      {teamA !== '' && teamA === teamB && <p>Please choose two different teams.</p>}
-      {ready && h2h.isLoading && <p>Loading head to head...</p>}
-      {ready && h2h.error && <p>Could not load head to head.</p>}
-      {ready &&
-        h2h.data &&
-        (h2h.data.played === 0 ? (
-          <p>No meetings in the matches we have loaded so far.</p>
-        ) : (
-          <>
-            <p>
-              Last {h2h.data.played} meetings: {nameOf(teamA)} {h2h.data.teamAWins} wins,{' '}
-              {h2h.data.draws} draws, {nameOf(teamB)} {h2h.data.teamBWins} wins. Goals:{' '}
-              {h2h.data.teamAGoals} - {h2h.data.teamBGoals}.
-            </p>
-            <MatchTable matches={h2h.data.matches} />
-          </>
-        ))}
+      <ChartCard
+        title="Head to head"
+        subtitle="Only the Premier League has match history so far. Clubs from other leagues show no meetings."
+      >
+        <div className="flex flex-wrap gap-4">
+          <TeamSelect label="Team A" value={teamA} onChange={setTeamA} teams={teamList} />
+          <TeamSelect label="Team B" value={teamB} onChange={setTeamB} teams={teamList} />
+        </div>
 
-      <TeamForm teams={teams.data ?? []} />
+        {teamA !== '' && teamA === teamB && (
+          <p className="mt-4 text-sm">Please choose two different teams.</p>
+        )}
+        {ready && h2h.isLoading && <p className="mt-4 text-sm">Loading head to head...</p>}
+        {ready && h2h.error && <p className="mt-4 text-sm">Could not load head to head.</p>}
+        {ready &&
+          h2h.data &&
+          (h2h.data.played === 0 ? (
+            <p className="mt-4 text-sm text-muted">No meetings in the matches we have loaded so far.</p>
+          ) : (
+            <>
+              <div className="mt-5 grid grid-cols-3 gap-3">
+                <Tally label={`${nameOf(teamA)} wins`} value={h2h.data.teamAWins} />
+                <Tally label="Draws" value={h2h.data.draws} />
+                <Tally label={`${nameOf(teamB)} wins`} value={h2h.data.teamBWins} />
+              </div>
+              <p className="mt-3 text-sm text-muted">
+                Last {h2h.data.played} meetings. Goals: {nameOf(teamA)} {h2h.data.teamAGoals} -{' '}
+                {h2h.data.teamBGoals} {nameOf(teamB)}.
+              </p>
+              <MatchTable matches={h2h.data.matches} />
+            </>
+          ))}
+      </ChartCard>
 
-      <h2>Latest results</h2>
-      <MatchTable matches={latest.data ?? []} />
-    </main>
+      <TeamForm teams={teamList} />
+
+      <ChartCard title="Latest results" subtitle="The 10 most recent finished matches">
+        <MatchTable matches={latest.data ?? []} />
+      </ChartCard>
+    </div>
   )
 }

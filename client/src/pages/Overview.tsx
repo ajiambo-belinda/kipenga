@@ -1,3 +1,4 @@
+import { getJson } from '../lib/api'
 import { useQuery } from '@tanstack/react-query'
 import StatTile from '../components/StatTile'
 import ChartCard from '../components/ChartCard'
@@ -21,17 +22,11 @@ type SeasonStat = {
 }
 
 async function fetchToday(date: string): Promise<Fixture[]> {
-  const res = await fetch(
-    `http://localhost:4000/api/fixtures?date=${date}&offset=${hoursAheadOfUtc}`,
-  )
-  if (!res.ok) throw new Error('Could not load matches')
-  return res.json()
+  return getJson<Fixture[]>(`/api/fixtures?date=${date}&offset=${hoursAheadOfUtc}`)
 }
 
 async function fetchSeasons(): Promise<SeasonStat[]> {
-  const res = await fetch('http://localhost:4000/api/stats/seasons')
-  if (!res.ok) throw new Error('Could not load season statistics')
-  return res.json()
+  return getJson<SeasonStat[]>('/api/stats/seasons')
 }
 
 export default function Overview() {

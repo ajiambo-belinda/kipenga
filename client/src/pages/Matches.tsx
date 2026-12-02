@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { getJson } from '../lib/api'
 import { useQuery } from '@tanstack/react-query'
 import { localDate, hoursAheadOfUtc } from '../lib/dates'
 
@@ -26,13 +27,9 @@ const tabs = [
 
 
 async function fetchFixtures(date: string): Promise<Fixture[]> {
-  const res = await fetch(
-    `http://localhost:4000/api/fixtures?date=${date}&offset=${hoursAheadOfUtc}`,
-  )
-  if (!res.ok) throw new Error('Could not load matches')
-  return res.json()
+  return getJson<Fixture[]>(`/api/fixtures?date=${date}&offset=${hoursAheadOfUtc}`)
 }
-
+  
 function formatTime(iso: string) {
   return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
 }

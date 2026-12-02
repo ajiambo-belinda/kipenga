@@ -1,13 +1,12 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-
-const API = 'http://localhost:4000'
+import ChartCard from './components/ChartCard'
+import { getJson } from './lib/api'
 
 type Team = { id: number; name: string }
 type Result = 'W' | 'D' | 'L'
 type FormMatch = {
   id: number
-  season: string
   matchDate: string
   isHome: boolean
   opponent: string
@@ -40,12 +39,6 @@ type SeasonRow = {
   ppgChange: number | null
 }
 
-async function getJson<T>(path: string): Promise<T> {
-  const res = await fetch(`${API}${path}`)
-  if (!res.ok) throw new Error('Request failed')
-  return res.json()
-}
-
 function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString('en-GB', {
     day: 'numeric',
@@ -55,31 +48,24 @@ function formatDate(iso: string) {
   })
 }
 
-const colours: Record<Result, string> = { W: '#1a7f37', D: '#6e7781', L: '#cf222e' }
+const chip: Record<Result, string> = {
+  W: 'bg-sidebar text-on-dark',
+  D: 'bg-line text-ink',
+  L: 'bg-accent text-sidebar',
+}
 
 function FormChips({ form }: { form: Result[] }) {
   return (
-    <span>
+    <div className="flex gap-2">
       {form.map((r, i) => (
         <span
           key={i}
-          style={{
-            display: 'inline-block',
-            width: 28,
-            height: 28,
-            lineHeight: '28px',
-            textAlign: 'center',
-            borderRadius: 6,
-            marginRight: 6,
-            color: 'white',
-            fontWeight: 700,
-            background: colours[r],
-          }}
+          className={`flex h-10 w-10 items-center justify-center rounded-lg text-sm font-bold ${chip[r]}`}
         >
           {r}
         </span>
       ))}
-    </span>
+    </div>
   )
 }
 
@@ -98,11 +84,13 @@ export default function TeamForm({ teams }: { teams: Team[] }) {
   })
 
   return (
-    <section>
-      <h2>Team form and improvement</h2>
-      <label>
-        Team{' '}
-        <select value={teamId} onChange={(e) => setTeamId(e.target.value)}>
+    <ChartCard
+      title="Team form and improvement"
+      subtitle="Recent results, and how each season compares. Only Premier League history is available so far."
+    >
+      <label className="flex flex-col gap-1">
+        Team
+        <select value={teamId} onChange={(e) => setTeamId(e.target.value)} className="min-w-52 max-w-xs">
           <option value="">Choose a team</option>
           {teams.map((t) => (
             <option key={t.id} value={t.id}>
@@ -112,90 +100,97 @@ export default function TeamForm({ teams }: { teams: Team[] }) {
         </select>
       </label>
 
-      {teamId !== '' && form.isLoading && <p>Loading form...</p>}
-      {form.error && <p>Could not load form.</p>}
-      {form.data && (
-        <>
-          <h3>Last {form.data.played} matches</h3>
-          <p>
-            <FormChips form={form.data.form} />
-          </p>
-          <p>
-            {form.data.wins}W {form.data.draws}D {form.data.losses}L, goals{' '}
-            {form.data.goalsFor}-{form.data.goalsAgainst}, {form.data.points} points
-          </p>
-          <table>
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Opponent</th>
-                <th>Venue</th>
-                <th>Score</th>
-                <th>Result</th>
-              </tr>
-            </thead>
-            <tbody>
-              {form.data.matches.map((m) => (
-                <tr key={m.id}>
-                  <td>{formatDate(m.matchDate)}</td>
-                  <td>{m.opponent}</td>
-                  <td>{m.isHome ? 'Home' : 'Away'}</td>
-                  <td>
-                    {m.gf} - {m.ga}
-                  </td>
-                  <td>{m.result}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </>
+      {teamId !== '' && form.isLoading && <p className="mt-4 text-sm">Loading form...</p>}
+      {form.error && <p className="mt-4 text-sm">Could not load form.</p>}
+      {form.data && form.data.played === 0 && (
+        <p className="mt-4 text-sm text-muted">No finished matches for this team in our data yet.</p>
       )}
 
-      {seasons.data && (
-        <>
-          <h3>Season by season</h3>
-          <table>
-            <thead>
-              <tr>
-                <th>Season</th>
-                <th>P</th>
-                <th>W</th>
-                <th>D</th>
-                <th>L</th>
-                <th>GF</th>
-                <th>GA</th>
-                <th>Pts</th>
-                <th>Pts/game</th>
-                <th>Change</th>
-              </tr>
-            </thead>
-            <tbody>
-              {seasons.data.map((s) => (
-                <tr key={s.season}>
-                  <td>{s.season}</td>
-                  <td>{s.played}</td>
-                  <td>{s.wins}</td>
-                  <td>{s.draws}</td>
-                  <td>{s.losses}</td>
-                  <td>{s.goalsFor}</td>
-                  <td>{s.goalsAgainst}</td>
-                  <td>{s.points}</td>
-                  <td>{s.pointsPerGame.toFixed(2)}</td>
-                  <td>
-                    {s.ppgChange === null
-                      ? '-'
-                      : `${s.ppgChange > 0 ? '+' : ''}${s.ppgChange.toFixed(2)}`}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <p>
-            Only seasons in the Premier League are shown. Points per game lets us compare a
-            full season with the current one, which is still being played.
+      {form.data && form.data.played > 0 && (
+        <div className="mt-5">
+          <h3 className="mb-2 mt-0 text-base">Last {form.data.played} matches</h3>
+          <FormChips form={form.data.form} />
+          <p className="mt-2 text-xs text-muted">W win, D draw, L loss. Newest first.</p>
+          <p className="mt-2 text-sm">
+            {form.data.wins}W {form.data.draws}D {form.data.losses}L, goals {form.data.goalsFor}-
+            {form.data.goalsAgainst}, {form.data.points} points
           </p>
-        </>
+          <div className="overflow-x-auto">
+            <table className="m-0 w-full border-0">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Opponent</th>
+                  <th>Venue</th>
+                  <th>Score</th>
+                  <th>Result</th>
+                </tr>
+              </thead>
+              <tbody>
+                {form.data.matches.map((m) => (
+                  <tr key={m.id}>
+                    <td>{formatDate(m.matchDate)}</td>
+                    <td className="font-semibold">{m.opponent}</td>
+                    <td>{m.isHome ? 'Home' : 'Away'}</td>
+                    <td className="font-display font-bold">
+                      {m.gf} - {m.ga}
+                    </td>
+                    <td>{m.result}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
-    </section>
+
+      {seasons.data && seasons.data.length > 0 && (
+        <div className="mt-6">
+          <h3 className="mb-2 mt-0 text-base">Season by season</h3>
+          <div className="overflow-x-auto">
+            <table className="m-0 w-full border-0">
+              <thead>
+                <tr>
+                  <th>Season</th>
+                  <th>P</th>
+                  <th>W</th>
+                  <th>D</th>
+                  <th>L</th>
+                  <th>GF</th>
+                  <th>GA</th>
+                  <th>Pts</th>
+                  <th>Pts/game</th>
+                  <th>Change</th>
+                </tr>
+              </thead>
+              <tbody>
+                {seasons.data.map((s) => (
+                  <tr key={s.season}>
+                    <td>{s.season}</td>
+                    <td>{s.played}</td>
+                    <td>{s.wins}</td>
+                    <td>{s.draws}</td>
+                    <td>{s.losses}</td>
+                    <td>{s.goalsFor}</td>
+                    <td>{s.goalsAgainst}</td>
+                    <td>{s.points}</td>
+                    <td>{s.pointsPerGame.toFixed(2)}</td>
+                    <td>
+                      {s.ppgChange === null
+                        ? '-'
+                        : `${s.ppgChange > 0 ? '+' : ''}${s.ppgChange.toFixed(2)}`}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-2 text-xs text-muted">
+            Points per game lets us compare a full season with the current one, which is still being
+            played. Change is the difference from the season before.
+          </p>
+        </div>
+      )}
+    </ChartCard>
   )
 }
