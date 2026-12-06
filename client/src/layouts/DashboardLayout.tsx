@@ -2,15 +2,18 @@ import { Link, NavLink, Outlet } from 'react-router-dom'
 import Logo from '../components/Logo'
 
 const items = [
-  { to: '/app', label: 'Overview', end: true },
-  { to: '/app/matches', label: 'Matches', end: false },
-  { to: '/app/analysis', label: 'Match analysis', end: false },
-  
+  { to: '/app', label: 'Overview', end: true, soon: false },
+  { to: '/app/matches', label: 'Matches', end: false, soon: false },
+  { to: '/app/teams', label: 'Teams', end: false, soon: false },
+  { to: '/app/analysis', label: 'Match analysis', end: false, soon: false },
+  { to: '/app/var-room', label: 'VAR Room', end: false, soon: true },
+  { to: '/app/referees', label: 'Referees', end: false, soon: true },
+  { to: '/app/fan-jury', label: 'Fan Jury', end: false, soon: true },
+  { to: '/app/ask', label: 'Ask Kipenga', end: false, soon: true },
 ]
-const comingSoon = ['Live matches', 'VAR Room', 'Ask Kipenga']
 
 const linkClass = ({ isActive }: { isActive: boolean }) =>
-  `block rounded-lg px-4 py-2.5 text-sm font-semibold ${
+  `flex items-center justify-between rounded-lg px-4 py-2.5 text-sm font-semibold ${
     isActive
       ? 'bg-white/10 text-on-dark'
       : 'text-on-dark/70 hover:bg-white/5 hover:text-on-dark'
@@ -28,18 +31,12 @@ export default function DashboardLayout() {
           {items.map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end} className={linkClass}>
               {item.label}
+              {item.soon && (
+                <span className="rounded bg-white/10 px-1.5 py-0.5 text-[11px] tracking-wide">
+                  SOON
+                </span>
+              )}
             </NavLink>
-          ))}
-          {comingSoon.map((label) => (
-            <span
-              key={label}
-              className="flex items-center justify-between rounded-lg px-4 py-2.5 text-sm font-semibold text-on-dark/40"
-            >
-              {label}
-              <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] tracking-wide">
-                SOON
-              </span>
-            </span>
           ))}
         </nav>
 
@@ -49,20 +46,21 @@ export default function DashboardLayout() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between bg-sidebar px-5 py-3 text-on-dark md:hidden">
+        <header className="flex flex-col gap-3 bg-sidebar px-5 py-3 text-on-dark md:hidden">
           <Link to="/" aria-label="Kipenga home">
             <Logo size={28} tone="onDark" />
           </Link>
-          <nav className="flex gap-4 text-sm font-semibold">
-            <NavLink to="/app" end className="text-on-dark/80 hover:text-on-dark">
-              Overview
-            </NavLink>
-            <NavLink to="/app/matches" className="text-on-dark/80 hover:text-on-dark">
-              Matches
-            </NavLink>
-            <NavLink to="/app/analysis" className="text-on-dark/80 hover:text-on-dark">
-              Analysis
-            </NavLink>
+          <nav className="flex gap-4 overflow-x-auto whitespace-nowrap pb-1 text-sm font-semibold">
+            {items.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className="text-on-dark/80 hover:text-on-dark"
+              >
+                {item.label}
+              </NavLink>
+            ))}
           </nav>
         </header>
 

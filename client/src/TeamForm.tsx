@@ -54,7 +54,7 @@ const chip: Record<Result, string> = {
   L: 'bg-accent text-sidebar',
 }
 
-function FormChips({ form }: { form: Result[] }) {
+export function FormChips({ form }: { form: Result[] }) {
   return (
     <div className="flex gap-2">
       {form.map((r, i) => (

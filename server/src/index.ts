@@ -157,6 +157,37 @@ app.get('/api/stats/seasons', async (_req, res) => {
   )
 })
 
+app.get('/api/clubs', async (_req, res) => {
+  const rows = await prisma.$queryRaw<
+    { id: number; name: string; country: string | null; played: bigint }[]
+  >`
+    SELECT t.id, t.name, t.country,
+      (SELECT COUNT(*) FROM "Match" m
+        WHERE m.status = 'FINISHED'
+          AND (m."homeTeamId" = t.id OR m."awayTeamId" = t.id)) AS played
+    FROM "Team" t
+    ORDER BY t.name
+  `
+  res.json(rows.map((r) => ({ ...r, played: Number(r.played) })))
+})
+
+app.get('/api/teams/:id', async (req, res) => {
+  const id = Number(req.params.id)
+  if (!Number.isInteger(id)) {
+    res.status(400).json({ error: 'Invalid team id' })
+    return
+  }
+  const team = await prisma.team.findUnique({
+    where: { id },
+    select: { id: true, name: true, country: true },
+  })
+  if (!team) {
+    res.status(404).json({ error: 'Team not found' })
+    return
+  }
+  res.json(team)
+})
+
 const port = Number(process.env.PORT ?? 4000)
 app.listen(port, () => {
   console.log(`API running on http://localhost:${port}`)

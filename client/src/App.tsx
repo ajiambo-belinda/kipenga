@@ -4,6 +4,9 @@ import DashboardLayout from './layouts/DashboardLayout'
 import Overview from './pages/Overview'
 import Analysis from './pages/Analysis'
 import Matches from './pages/Matches'
+import Teams from './pages/Teams'
+import TeamPage from './pages/TeamPage'
+import { VarRoom, Referees, FanJury, AskKipenga } from './pages/SoonPages'
 
 
 export default function App() {
@@ -15,7 +18,13 @@ export default function App() {
           <Route index element={<Overview />} />
           <Route path="matches" element={<Matches />} />
           <Route path="analysis" element={<Analysis />} />
-          
+          <Route path="teams" element={<Teams />} />
+          <Route path="teams/:id" element={<TeamPage />} />
+          <Route path="var-room" element={<VarRoom />} />
+          <Route path="referees" element={<Referees />} />
+          <Route path="fan-jury" element={<FanJury />} />
+          <Route path="ask" element={<AskKipenga />} />
+                    
         </Route>
       </Routes>
     </BrowserRouter>
