@@ -6,7 +6,7 @@ const items = [
   { to: '/app/matches', label: 'Matches', end: false, soon: false },
   { to: '/app/teams', label: 'Teams', end: false, soon: false },
   { to: '/app/analysis', label: 'Match analysis', end: false, soon: false },
-  { to: '/app/var-room', label: 'VAR Room', end: false, soon: true },
+  { to: '/app/var-room', label: 'VAR Room', end: false, soon: false },
   { to: '/app/referees', label: 'Referees', end: false, soon: true },
   { to: '/app/fan-jury', label: 'Fan Jury', end: false, soon: true },
   { to: '/app/ask', label: 'Ask Kipenga', end: false, soon: true },

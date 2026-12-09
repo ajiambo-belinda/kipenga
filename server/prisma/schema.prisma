@@ -51,3 +51,33 @@ model Match {
   @@index([status])
   @@index([competitionId, matchDate])
 }
+
+model VarFixture {
+  id               Int           @id @default(autoincrement())
+  externalId       Int           @unique
+  leagueExternalId Int
+  season           Int
+  kickoffAt        DateTime
+  homeTeam         String
+  awayTeam         String
+  homeGoals        Int?
+  awayGoals        Int?
+  eventsFetchedAt  DateTime?
+  incidents        VarIncident[]
+
+  @@index([leagueExternalId, season])
+  @@index([eventsFetchedAt])
+}
+
+model VarIncident {
+  id        Int        @id @default(autoincrement())
+  fixtureId Int
+  minute    Int
+  extra     Int?
+  teamName  String?
+  detail    String
+  fixture   VarFixture @relation(fields: [fixtureId], references: [id], onDelete: Cascade)
+
+  @@index([fixtureId])
+  @@index([detail])
+}

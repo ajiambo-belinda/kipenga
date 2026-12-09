@@ -188,6 +188,62 @@ app.get('/api/teams/:id', async (req, res) => {
   res.json(team)
 })
 
+app.get('/api/var/summary', async (_req, res) => {
+  const [fixtures, checked, incidents, types, seasons] = await Promise.all([
+    prisma.varFixture.count(),
+    prisma.varFixture.count({ where: { eventsFetchedAt: { not: null } } }),
+    prisma.varIncident.count(),
+    prisma.$queryRaw<{ detail: string; n: bigint }[]>`
+      SELECT detail, COUNT(*) AS n FROM "VarIncident" GROUP BY detail ORDER BY n DESC
+    `,
+    prisma.$queryRaw<{ season: number; n: bigint }[]>`
+      SELECT season, COUNT(*) AS n FROM "VarFixture"
+      WHERE "eventsFetchedAt" IS NOT NULL GROUP BY season ORDER BY season DESC
+    `,
+  ])
+  res.json({
+    fixtures,
+    checked,
+    incidents,
+    types: types.map((t) => ({ detail: t.detail, count: Number(t.n) })),
+    seasons: seasons.map((s) => ({ season: s.season, checked: Number(s.n) })),
+  })
+})
+
+app.get('/api/var/incidents', async (req, res) => {
+  const season = Number(req.query.season) || undefined
+  const detail = typeof req.query.detail === 'string' && req.query.detail ? req.query.detail : undefined
+  const limit = Math.min(Number(req.query.limit) || 50, 200)
+
+  const rows = await prisma.varIncident.findMany({
+    where: {
+      ...(detail ? { detail } : {}),
+      ...(season ? { fixture: { season } } : {}),
+    },
+    orderBy: [{ fixture: { kickoffAt: 'desc' } }, { minute: 'asc' }],
+    take: limit,
+    select: {
+      id: true,
+      minute: true,
+      extra: true,
+      teamName: true,
+      detail: true,
+      fixture: {
+        select: {
+          externalId: true,
+          season: true,
+          kickoffAt: true,
+          homeTeam: true,
+          awayTeam: true,
+          homeGoals: true,
+          awayGoals: true,
+        },
+      },
+    },
+  })
+  res.json(rows)
+})
+
 const port = Number(process.env.PORT ?? 4000)
 app.listen(port, () => {
   console.log(`API running on http://localhost:${port}`)

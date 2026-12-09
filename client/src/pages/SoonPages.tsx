@@ -1,19 +1,5 @@
 import ComingSoon from '../components/ComingSoon'
 
-export function VarRoom() {
-  return (
-    <ComingSoon
-      title="VAR Room"
-      summary="Follow every VAR check as it happens, with the Law explained."
-      willDo={[
-        'List VAR checks in each match: goal checks, penalties and red cards.',
-        'Show the outcome of each check and the Law of the Game behind it.',
-        'Explain each decision in plain language.',
-      ]}
-      needs="Live match events from the data provider. The free plan only returns events for past seasons, so this needs a paid plan. VAR data also exists only for leagues that use VAR."
-    />
-  )
-}
 
 export function Referees() {
   return (
