@@ -16,21 +16,6 @@ export function Referees() {
   )
 }
 
-export function FanJury() {
-  return (
-    <ComingSoon
-      title="Fan Jury"
-      summary="Vote on controversial decisions, then compare your verdict with the official outcome."
-      willDo={[
-        'Let fans vote on a decision before they see the official result.',
-        'Show how the crowd compared with the officials.',
-        'Keep fan opinion clearly separate from official outcomes.',
-      ]}
-      needs="VAR incident data first, and user accounts, so that each person can vote only once."
-    />
-  )
-}
-
 export function AskKipenga() {
   return (
     <ComingSoon

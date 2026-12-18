@@ -65,17 +65,27 @@ async function main() {
       const awayTeamId = await getTeamId(away)
       const homeGoals = toGoals(row.FTHG)
       const awayGoals = toGoals(row.FTAG)
+      const referee = row.Referee?.trim() || null
+      const homeYellow = toGoals(row.HY)
+      const awayYellow = toGoals(row.AY)
+      const homeRed = toGoals(row.HR)
+      const awayRed = toGoals(row.AR)
 
       await prisma.match.upsert({
         where: { matchDate_homeTeamId_awayTeamId: { matchDate, homeTeamId, awayTeamId } },
-        update: { homeGoals, awayGoals },
-        create: {
+        update: { homeGoals, awayGoals, referee, homeYellow, awayYellow, homeRed, awayRed },
+          create: {
           season: seasonLabel(code),
           matchDate,
           homeTeamId,
           awayTeamId,
           homeGoals,
           awayGoals,
+          referee,
+          homeYellow,
+          awayYellow,
+          homeRed,
+          awayRed,
         },
       })
       saved++

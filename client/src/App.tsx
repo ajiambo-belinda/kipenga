@@ -7,7 +7,9 @@ import Matches from './pages/Matches'
 import Teams from './pages/Teams'
 import TeamPage from './pages/TeamPage'
 import VarRoom from './pages/VarRoom'
-import { Referees, FanJury, AskKipenga } from './pages/SoonPages'
+import FanJury from './pages/FanJury'
+import { AskKipenga } from './pages/SoonPages'
+import Referees from './pages/Referees'
 
 
 export default function App() {

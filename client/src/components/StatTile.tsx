@@ -1,4 +1,4 @@
-type IconName = 'live' | 'matches' | 'var' | 'ai'
+type IconName = 'live' | 'matches' | 'finished' | 'upcoming'
 
 type Props = {
   icon: IconName
@@ -33,13 +33,18 @@ function Icon({ name }: { name: IconName }) {
           <path d="M3 10h20M9 3v4M17 3v4" />
         </>
       )}
-      {name === 'var' && (
+      {name === 'finished' && (
         <>
-          <rect x="3" y="5" width="20" height="14" rx="3" />
-          <path d="M11 9l5 3-5 3z" className="fill-sidebar" />
+          <circle cx="13" cy="13" r="9" />
+          <path d="m8.5 13 3 3 6-6" />
         </>
       )}
-      {name === 'ai' && <path d="M4 5h18v12H12l-5 4v-4H4z" />}
+      {name === 'upcoming' && (
+        <>
+          <circle cx="13" cy="13" r="9" />
+          <path d="M13 8v5l3 2" />
+        </>
+      )}
     </svg>
   )
 }

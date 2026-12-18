@@ -10,7 +10,15 @@ import { startAutoSync } from './jobs/autoSync.js'
 const app = express()
 
 app.use(helmet())
-app.use(cors({ origin: 'http://localhost:5173' }))
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      const isLocalDevOrigin = origin && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)
+      const isConfiguredClientOrigin = origin && origin === process.env.CLIENT_ORIGIN
+      callback(null, !origin || Boolean(isLocalDevOrigin || isConfiguredClientOrigin))
+    },
+  }),
+)
 app.use(express.json())
 
 app.get('/health', (_req, res) => {
@@ -98,17 +106,43 @@ app.get('/api/overview', async (_req, res) => {
   res.json({ teams, matchesPlayed, seasons: seasons.map((s) => s.season), latestMatch })
 })
 
+app.get('/api/competitions', async (_req, res) => {
+  const competitions = await prisma.competition.findMany({
+    where: { enabled: true },
+    orderBy: [{ tier: 'asc' }, { country: 'asc' }, { name: 'asc' }],
+    select: { id: true, name: true, country: true, tier: true },
+  })
+  res.json(competitions)
+})
+
 app.get('/api/fixtures', async (req, res) => {
   const dateParam = typeof req.query.date === 'string' ? req.query.date : ''
   const date = /^\d{4}-\d{2}-\d{2}$/.test(dateParam) ? dateParam : new Date().toISOString().slice(0, 10)
   const offset = Math.max(-12, Math.min(14, Number(req.query.offset) || 0)) // hours ahead of UTC
+  const competitionParam = req.query.competitionId
+  let competitionId: number | undefined
+  if (competitionParam !== undefined) {
+    if (typeof competitionParam !== 'string') {
+      res.status(400).json({ error: 'Invalid competition id' })
+      return
+    }
+    const parsedCompetitionId = Number(competitionParam)
+    if (!Number.isSafeInteger(parsedCompetitionId) || parsedCompetitionId <= 0) {
+      res.status(400).json({ error: 'Invalid competition id' })
+      return
+    }
+    competitionId = parsedCompetitionId
+  }
 
   const [y, m, d] = date.split('-').map(Number)
   const start = new Date(Date.UTC(y, m - 1, d) - offset * 3600000)
   const end = new Date(start.getTime() + 24 * 3600000)
 
   const fixtures = await prisma.match.findMany({
-    where: { kickoffAt: { gte: start, lt: end } },
+    where: {
+      kickoffAt: { gte: start, lt: end },
+      ...(competitionId === undefined ? {} : { competitionId }),
+    },
     orderBy: { kickoffAt: 'asc' },
     select: {
       id: true,
@@ -242,6 +276,137 @@ app.get('/api/var/incidents', async (req, res) => {
     },
   })
   res.json(rows)
+})
+
+app.get('/api/fan-jury/incidents', async (req, res) => {
+  const voterKey = typeof req.query.voterKey === 'string' ? req.query.voterKey.trim() : ''
+  const limit = Math.min(Number(req.query.limit) || 30, 100)
+
+  const incidents = await prisma.varIncident.findMany({
+    orderBy: [{ fixture: { kickoffAt: 'desc' } }, { minute: 'asc' }],
+    take: limit,
+    select: {
+      id: true,
+      minute: true,
+      extra: true,
+      teamName: true,
+      detail: true,
+      votes: {
+        where: voterKey ? { voterKey } : {},
+        select: { choice: true },
+      },
+      fixture: {
+        select: {
+          season: true,
+          kickoffAt: true,
+          homeTeam: true,
+          awayTeam: true,
+          homeGoals: true,
+          awayGoals: true,
+        },
+      },
+    },
+  })
+
+  const incidentIds = incidents.map((incident) => incident.id)
+  const groupedVotes = await prisma.fanVote.groupBy({
+    by: ['incidentId', 'choice'],
+    where: { incidentId: { in: incidentIds } },
+    _count: { _all: true },
+  })
+
+  const counts = new Map<number, { agree: number; disagree: number }>()
+  for (const vote of groupedVotes) {
+    const current = counts.get(vote.incidentId) ?? { agree: 0, disagree: 0 }
+    if (vote.choice === 'agree') current.agree = vote._count._all
+    if (vote.choice === 'disagree') current.disagree = vote._count._all
+    counts.set(vote.incidentId, current)
+  }
+
+  res.json(
+    incidents.map((incident) => ({
+      id: incident.id,
+      minute: incident.minute,
+      extra: incident.extra,
+      teamName: incident.teamName,
+      detail: incident.detail,
+      fixture: incident.fixture,
+      counts: counts.get(incident.id) ?? { agree: 0, disagree: 0 },
+      myVote: voterKey ? incident.votes[0]?.choice ?? null : null,
+    })),
+  )
+})
+
+app.post('/api/fan-jury/vote', async (req, res) => {
+  const incidentId = Number(req.body?.incidentId)
+  const choice = req.body?.choice
+  const voterKey = typeof req.body?.voterKey === 'string' ? req.body.voterKey.trim() : ''
+
+  if (!Number.isInteger(incidentId) || !['agree', 'disagree'].includes(choice)) {
+    res.status(400).json({ error: 'A valid incident and vote choice are required' })
+    return
+  }
+  if (!/^[a-zA-Z0-9-]{16,80}$/.test(voterKey)) {
+    res.status(400).json({ error: 'A valid voter key is required' })
+    return
+  }
+
+  try {
+    await prisma.fanVote.create({
+      data: { incidentId, voterKey, choice },
+    })
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') {
+      res.status(409).json({ error: 'You have already voted on this decision' })
+      return
+    }
+    throw error
+  }
+  res.status(201).json({ ok: true })
+})
+
+
+app.get('/api/referees', async (_req, res) => {
+  const rows = await prisma.$queryRaw<
+    { referee: string; matches: bigint; yellows: bigint; reds: bigint; first_season: string; last_season: string }[]
+  >`
+    SELECT referee,
+      COUNT(*) AS matches,
+      SUM("homeYellow" + "awayYellow") AS yellows,
+      SUM("homeRed" + "awayRed") AS reds,
+      MIN(season) AS first_season,
+      MAX(season) AS last_season
+    FROM "Match"
+    WHERE referee IS NOT NULL
+      AND status = 'FINISHED'
+      AND "homeYellow" IS NOT NULL AND "awayYellow" IS NOT NULL
+      AND "homeRed" IS NOT NULL AND "awayRed" IS NOT NULL
+    GROUP BY referee
+    ORDER BY COUNT(*) DESC, referee
+  `
+  const round = (n: number) => Math.round(n * 100) / 100
+  const referees = rows.map((r) => {
+    const matches = Number(r.matches)
+    return {
+      referee: r.referee,
+      matches,
+      yellowsPerMatch: round(Number(r.yellows) / matches),
+      redsPerMatch: round(Number(r.reds) / matches),
+      firstSeason: r.first_season,
+      lastSeason: r.last_season,
+    }
+  })
+  const totalMatches = rows.reduce((s, r) => s + Number(r.matches), 0)
+  const totalYellows = rows.reduce((s, r) => s + Number(r.yellows), 0)
+  const totalReds = rows.reduce((s, r) => s + Number(r.reds), 0)
+  res.json({
+    average: {
+      matches: totalMatches,
+      yellowsPerMatch: totalMatches ? round(totalYellows / totalMatches) : 0,
+      redsPerMatch: totalMatches ? round(totalReds / totalMatches) : 0,
+    },
+    referees,
+  })
 })
 
 const port = Number(process.env.PORT ?? 4000)

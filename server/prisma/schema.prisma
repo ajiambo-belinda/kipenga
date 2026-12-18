@@ -42,6 +42,11 @@ model Match {
   awayTeamId    Int
   homeGoals     Int?
   awayGoals     Int?
+  referee       String?
+  homeYellow    Int?
+  awayYellow    Int?
+  homeRed       Int?
+  awayRed       Int?
   competition   Competition? @relation(fields: [competitionId], references: [id])
   homeTeam      Team         @relation("HomeTeam", fields: [homeTeamId], references: [id])
   awayTeam      Team         @relation("AwayTeam", fields: [awayTeamId], references: [id])
@@ -50,6 +55,7 @@ model Match {
   @@index([matchDate])
   @@index([status])
   @@index([competitionId, matchDate])
+  @@index([referee])
 }
 
 model VarFixture {
@@ -67,6 +73,7 @@ model VarFixture {
 
   @@index([leagueExternalId, season])
   @@index([eventsFetchedAt])
+
 }
 
 model VarIncident {
@@ -77,7 +84,20 @@ model VarIncident {
   teamName  String?
   detail    String
   fixture   VarFixture @relation(fields: [fixtureId], references: [id], onDelete: Cascade)
+  votes     FanVote[]
 
   @@index([fixtureId])
   @@index([detail])
+}
+
+model FanVote {
+  id         Int         @id @default(autoincrement())
+  incidentId Int
+  voterKey   String
+  choice     String
+  createdAt  DateTime    @default(now())
+  incident   VarIncident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+
+  @@unique([incidentId, voterKey])
+  @@index([incidentId])
 }

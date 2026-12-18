@@ -16,20 +16,19 @@ type Fixture = {
   awayTeam: { id: number; name: string }
 }
 
-const tabs = [
-  { label: 'Yesterday', days: -1 },
-  { label: 'Today', days: 0 },
-  { label: 'Tomorrow', days: 1 },
-]
-
-
-
-
-
-async function fetchFixtures(date: string): Promise<Fixture[]> {
-  return getJson<Fixture[]>(`/api/fixtures?date=${date}&offset=${hoursAheadOfUtc}`)
+type Competition = {
+  id: number
+  name: string
+  country: string
+  tier: number
 }
-  
+
+async function fetchFixtures(date: string, competitionId: string): Promise<Fixture[]> {
+  const params = new URLSearchParams({ date, offset: String(hoursAheadOfUtc) })
+  if (competitionId !== 'all') params.set('competitionId', competitionId)
+  return getJson<Fixture[]>(`/api/fixtures?${params}`)
+}
+
 function formatTime(iso: string) {
   return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
 }
@@ -67,12 +66,21 @@ function StatusBadge({ f }: { f: Fixture }) {
 }
 
 export default function Matches() {
-  const [days, setDays] = useState(0)
-  const date = localDate(days)
+  const [date, setDate] = useState(() => localDate(0))
+  const [competitionId, setCompetitionId] = useState('all')
+
+  const {
+    data: competitions = [],
+    isLoading: competitionsLoading,
+    error: competitionsError,
+  } = useQuery({
+    queryKey: ['competitions'],
+    queryFn: () => getJson<Competition[]>('/api/competitions'),
+  })
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['fixtures', date],
-    queryFn: () => fetchFixtures(date),
+    queryKey: ['fixtures', date, competitionId],
+    queryFn: () => fetchFixtures(date, competitionId),
     refetchInterval: 60_000,
   })
 
@@ -83,28 +91,66 @@ export default function Matches() {
       <h1>Matches</h1>
       <p className="text-muted">Kick-off times are shown in your local time.</p>
 
-      <div className="mt-4 flex gap-2">
-        {tabs.map((t) => (
+      <div className="mt-4 flex flex-wrap items-end gap-3">
+        {[
+          { label: 'Yesterday', date: localDate(-1) },
+          { label: 'Today', date: localDate(0) },
+          { label: 'Tomorrow', date: localDate(1) },
+        ].map((tab) => (
           <button
-            key={t.days}
+            key={tab.label}
             type="button"
-            aria-pressed={days === t.days}
-            onClick={() => setDays(t.days)}
+            aria-pressed={date === tab.date}
+            onClick={() => setDate(tab.date)}
             className={
-              days === t.days
+              date === tab.date
                 ? 'rounded-lg bg-chocolate px-4 py-2 text-sm font-bold text-page'
                 : 'rounded-lg border border-line bg-card px-4 py-2 text-sm font-semibold text-ink hover:bg-white'
             }
           >
-            {t.label}
+            {tab.label}
           </button>
         ))}
+
+        <label className="flex flex-col gap-1 text-sm font-semibold">
+          Choose date
+          <input
+            type="date"
+            value={date}
+            onChange={(event) => setDate(event.target.value)}
+            className="rounded-lg border border-line bg-card px-3 py-2 font-normal"
+          />
+        </label>
+
+        <label className="flex flex-col gap-1 text-sm font-semibold">
+          Competition
+          <select
+            value={competitionId}
+            onChange={(event) => setCompetitionId(event.target.value)}
+            disabled={competitionsLoading || Boolean(competitionsError)}
+            className="min-w-52 rounded-lg border border-line bg-card px-3 py-2 font-normal"
+          >
+            <option value="all">All competitions</option>
+            {competitions.map((competition) => (
+              <option key={competition.id} value={competition.id}>
+                {`${competition.country.replace('-', ' ')} · ${competition.name}`}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
 
+      {competitionsError && (
+        <p className="mt-4 text-sm text-red-700">Could not load competitions. Please try again later.</p>
+      )}
       {isLoading && <p className="mt-6">Loading matches...</p>}
       {error && <p className="mt-6">Something went wrong. Is the server running?</p>}
       {!isLoading && !error && groups.length === 0 && (
-        <p className="mt-6 text-muted">No matches found for this day in the competitions we track.</p>
+        <p className="mt-6 text-muted">
+          {competitionId === 'all'
+            ? 'No matches found for this date in the competitions we track.'
+            : 'No matches found for this competition on this date.'}
+        </p>
       )}
 
       <div className="mt-6 space-y-6">
