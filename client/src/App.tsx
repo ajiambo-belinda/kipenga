@@ -8,7 +8,7 @@ import Teams from './pages/Teams'
 import TeamPage from './pages/TeamPage'
 import VarRoom from './pages/VarRoom'
 import FanJury from './pages/FanJury'
-import { AskKipenga } from './pages/SoonPages'
+import AskKipenga from './pages/AskKipenga'
 import Referees from './pages/Referees'
 
 

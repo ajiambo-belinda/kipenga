@@ -5,6 +5,8 @@ import helmet from 'helmet'
 import { prisma } from './db.js'
 import { getHeadToHead } from './analysis/headToHead.js'
 import { getTeamForm, getSeasonSummaries } from './analysis/teamForm.js'
+import { answerQuestion } from './analysis/ask.js'
+import { getOverviewMatches } from './analysis/overviewMatches.js'
 import { startAutoSync } from './jobs/autoSync.js'
 
 const app = express()
@@ -38,6 +40,15 @@ app.get('/api/teams/:id/form', async (req, res) => {
   }
   const limit = Math.min(Number(req.query.limit) || 5, 20)
   res.json(await getTeamForm(id, limit))
+})
+
+app.post('/api/ask', async (req, res) => {
+  const question = req.body?.question
+  if (typeof question !== 'string' || question.trim().length === 0 || question.length > 500) {
+    res.status(400).json({ error: 'Provide a question between 1 and 500 characters' })
+    return
+  }
+  res.json(await answerQuestion(question.trim()))
 })
 
 app.get('/api/teams/:id/seasons', async (req, res) => {
@@ -104,6 +115,15 @@ app.get('/api/overview', async (_req, res) => {
   ])
 
   res.json({ teams, matchesPlayed, seasons: seasons.map((s) => s.season), latestMatch })
+})
+
+app.get('/api/overview/matches', async (req, res) => {
+  const dateParam = typeof req.query.date === 'string' ? req.query.date : ''
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(dateParam)
+    ? dateParam
+    : new Date().toISOString().slice(0, 10)
+  const offset = Math.max(-12, Math.min(14, Number(req.query.offset) || 0))
+  res.json(await getOverviewMatches(date, offset))
 })
 
 app.get('/api/competitions', async (_req, res) => {

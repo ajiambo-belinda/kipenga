@@ -15,18 +15,3 @@ export function Referees() {
     />
   )
 }
-
-export function AskKipenga() {
-  return (
-    <ComingSoon
-      title="Ask Kipenga"
-      summary="Ask questions about teams and matches and get answers built from real data."
-      willDo={[
-        "Answer only from Kipenga's own match data, and name the data used.",
-        'Handle questions such as how two teams have done head to head, or whether a team has improved.',
-        'Say "I don\'t have that data" when something is not available.',
-      ]}
-      needs="An Anthropic API key, kept on the server, and a set of data tools that the assistant is allowed to use: head-to-head, team form and season summaries."
-    />
-  )
-}

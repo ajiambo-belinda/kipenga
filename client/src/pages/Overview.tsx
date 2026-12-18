@@ -10,7 +10,9 @@ import { localDate, hoursAheadOfUtc } from '../lib/dates'
 
 type Fixture = {
   id: number
-  kickoffAt: string
+  season: string
+  matchDate: string
+  kickoffAt: string | null
   status: 'SCHEDULED' | 'LIVE' | 'FINISHED' | 'POSTPONED' | 'CANCELLED'
   statusShort: string | null
   minute: number | null
@@ -19,6 +21,12 @@ type Fixture = {
   competition: { name: string; country: string } | null
   homeTeam: { name: string }
   awayTeam: { name: string }
+}
+
+type OverviewMatches = {
+  today: Fixture[]
+  upcoming: Fixture[]
+  finished: Fixture[]
 }
 
 type SeasonStat = {
@@ -30,9 +38,9 @@ type SeasonStat = {
   goalsPerMatch: number
 }
 
-async function fetchToday(date: string): Promise<Fixture[]> {
+async function fetchOverviewMatches(date: string): Promise<OverviewMatches> {
   const params = new URLSearchParams({ date, offset: String(hoursAheadOfUtc) })
-  return getJson<Fixture[]>(`/api/fixtures?${params}`)
+  return getJson<OverviewMatches>(`/api/overview/matches?${params}`)
 }
 
 async function fetchSeasons(): Promise<SeasonStat[]> {
@@ -41,6 +49,23 @@ async function fetchSeasons(): Promise<SeasonStat[]> {
 
 function formatTime(iso: string) {
   return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+}
+
+function formatDate(iso: string) {
+  return new Date(iso).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  })
+}
+
+function formatKickoffDate(iso: string) {
+  return new Date(iso).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  })
 }
 
 function FixtureStatus({ fixture }: { fixture: Fixture }) {
@@ -54,7 +79,7 @@ function FixtureStatus({ fixture }: { fixture: Fixture }) {
   const labelByStatus = {
     LIVE: fixture.statusShort === 'HT' ? 'Half-time' : fixture.minute ? `${fixture.minute}′` : 'Live',
     FINISHED: 'Full time',
-    SCHEDULED: formatTime(fixture.kickoffAt),
+    SCHEDULED: formatTime(fixture.kickoffAt ?? fixture.matchDate),
     POSTPONED: 'Postponed',
     CANCELLED: 'Cancelled',
   }
@@ -66,47 +91,150 @@ function FixtureStatus({ fixture }: { fixture: Fixture }) {
   )
 }
 
-function MatchdayList({ fixtures }: { fixtures: Fixture[] }) {
-  const statusPriority: Record<Fixture['status'], number> = {
-    LIVE: 0,
-    SCHEDULED: 1,
-    FINISHED: 2,
-    POSTPONED: 3,
-    CANCELLED: 4,
-  }
+function MatchdaySection({
+  title,
+  fixtures,
+  emptyMessage,
+  newestFirst = false,
+}: {
+  title: string
+  fixtures: Fixture[]
+  emptyMessage: string
+  newestFirst?: boolean
+}) {
   const sortedFixtures = [...fixtures].sort((a, b) => {
-    const priority = statusPriority[a.status] - statusPriority[b.status]
-    if (priority !== 0) return priority
-    const timeDifference = new Date(a.kickoffAt).getTime() - new Date(b.kickoffAt).getTime()
-    return a.status === 'FINISHED' ? -timeDifference : timeDifference
+    const timeDifference =
+      new Date(a.kickoffAt ?? a.matchDate).getTime() -
+      new Date(b.kickoffAt ?? b.matchDate).getTime()
+    return newestFirst ? -timeDifference : timeDifference
   })
+  const visibleFixtures = sortedFixtures.slice(0, 5)
 
-  if (sortedFixtures.length === 0) {
-    return (
-      <p className="m-0 py-6 text-center text-sm text-muted">
-        No fixtures are recorded for tracked competitions today.
-      </p>
-    )
+  return (
+    <section>
+      <div className="mb-2 flex items-baseline justify-between gap-3">
+        <h3 className="m-0 text-sm font-bold">{title}</h3>
+        <span className="text-xs text-muted">{fixtures.length}</span>
+      </div>
+      {visibleFixtures.length === 0 ? (
+        <p className="m-0 py-2 text-sm text-muted">{emptyMessage}</p>
+      ) : (
+        <>
+          <ul className="m-0 list-none divide-y divide-line p-0">
+            {visibleFixtures.map((fixture) => (
+              <li key={fixture.id} className="py-3 first:pt-0 last:pb-0">
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <p className="m-0 truncate text-xs text-muted">
+                    {fixture.competition
+                      ? `${fixture.competition.country} · ${fixture.competition.name}`
+                      : 'Competition not listed'}
+                  </p>
+                  <FixtureStatus fixture={fixture} />
+                </div>
+                <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3">
+                  <span className="truncate font-semibold">{fixture.homeTeam.name}</span>
+                  <span className="font-display text-lg font-bold tabular-nums">
+                    {fixture.status === 'LIVE' || fixture.status === 'FINISHED'
+                      ? `${fixture.homeGoals ?? 0}–${fixture.awayGoals ?? 0}`
+                      : 'v'}
+                  </span>
+                  <span className="truncate text-right font-semibold">{fixture.awayTeam.name}</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+          {sortedFixtures.length > visibleFixtures.length && (
+            <p className="mb-0 mt-2 text-xs text-muted">
+              Showing {visibleFixtures.length} of {sortedFixtures.length}
+            </p>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
+function MatchdayList({ fixtures }: { fixtures: Fixture[] }) {
+  const live = fixtures.filter((fixture) => fixture.status === 'LIVE')
+  const scheduled = fixtures.filter((fixture) => fixture.status === 'SCHEDULED')
+  const finished = fixtures.filter((fixture) => fixture.status === 'FINISHED')
+  const other = fixtures.filter(
+    (fixture) => fixture.status === 'POSTPONED' || fixture.status === 'CANCELLED',
+  )
+
+  return (
+    <div className="space-y-5">
+      <MatchdaySection title="Live now" fixtures={live} emptyMessage="No games are in play right now." />
+      <MatchdaySection
+        title="Upcoming today"
+        fixtures={scheduled}
+        emptyMessage="No upcoming games today."
+      />
+      <MatchdaySection
+        title="Played today"
+        fixtures={finished}
+        emptyMessage="No games have finished today."
+        newestFirst
+      />
+      {other.length > 0 && (
+        <MatchdaySection title="Postponed or cancelled" fixtures={other} emptyMessage="" />
+      )}
+    </div>
+  )
+}
+
+function UpcomingList({ fixtures }: { fixtures: Fixture[] }) {
+  if (fixtures.length === 0) {
+    return <p className="m-0 py-4 text-sm text-muted">No upcoming fixtures are saved for tomorrow.</p>
   }
 
   return (
     <ul className="m-0 list-none divide-y divide-line p-0">
-      {sortedFixtures.slice(0, 5).map((fixture) => (
+      {fixtures.map((fixture) => (
         <li key={fixture.id} className="py-3 first:pt-0 last:pb-0">
           <div className="mb-2 flex items-center justify-between gap-3">
             <p className="m-0 truncate text-xs text-muted">
               {fixture.competition
                 ? `${fixture.competition.country} · ${fixture.competition.name}`
-                : 'Competition not listed'}
+                : fixture.season}
             </p>
-            <FixtureStatus fixture={fixture} />
+            <span className="shrink-0 rounded-full bg-accent px-2.5 py-1 text-xs font-bold text-sidebar">
+              {fixture.kickoffAt ? formatKickoffDate(fixture.kickoffAt) : formatDate(fixture.matchDate)}
+              {fixture.kickoffAt && ` · ${formatTime(fixture.kickoffAt)}`}
+            </span>
+          </div>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3">
+            <span className="truncate font-semibold">{fixture.homeTeam.name}</span>
+            <span className="font-display font-bold">v</span>
+            <span className="truncate text-right font-semibold">{fixture.awayTeam.name}</span>
+          </div>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function FinishedList({ fixtures }: { fixtures: Fixture[] }) {
+  if (fixtures.length === 0) {
+    return <p className="m-0 py-4 text-sm text-muted">No finished results are saved yet.</p>
+  }
+
+  return (
+    <ul className="m-0 list-none divide-y divide-line p-0">
+      {fixtures.map((fixture) => (
+        <li key={fixture.id} className="py-3 first:pt-0 last:pb-0">
+          <div className="mb-2 flex items-center justify-between gap-3">
+            <p className="m-0 truncate text-xs text-muted">
+              {fixture.competition
+                ? `${fixture.competition.country} · ${fixture.competition.name}`
+                : `${fixture.season} season`}
+            </p>
+            <span className="shrink-0 text-xs text-muted">{formatDate(fixture.matchDate)}</span>
           </div>
           <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3">
             <span className="truncate font-semibold">{fixture.homeTeam.name}</span>
             <span className="font-display text-lg font-bold tabular-nums">
-              {fixture.status === 'LIVE' || fixture.status === 'FINISHED'
-                ? `${fixture.homeGoals ?? 0}–${fixture.awayGoals ?? 0}`
-                : 'v'}
+              {fixture.homeGoals}–{fixture.awayGoals}
             </span>
             <span className="truncate text-right font-semibold">{fixture.awayTeam.name}</span>
           </div>
@@ -119,8 +247,8 @@ function MatchdayList({ fixtures }: { fixtures: Fixture[] }) {
 export default function Overview() {
   const date = localDate(0)
   const today = useQuery({
-    queryKey: ['fixtures', date],
-    queryFn: () => fetchToday(date),
+    queryKey: ['overview-matches', date],
+    queryFn: () => fetchOverviewMatches(date),
     refetchInterval: 60_000,
   })
   const seasons = useQuery({ queryKey: ['stats', 'seasons'], queryFn: fetchSeasons })
@@ -155,7 +283,7 @@ export default function Overview() {
     )
   }
 
-  const fixtures = today.data
+  const fixtures = today.data.today
   const counts = {
     live: fixtures.filter((fixture) => fixture.status === 'LIVE').length,
     finished: fixtures.filter((fixture) => fixture.status === 'FINISHED').length,
@@ -179,7 +307,7 @@ export default function Overview() {
           <span
             className={`h-2.5 w-2.5 rounded-full ${counts.live > 0 ? 'animate-pulse bg-live' : 'bg-muted'}`}
           />
-          {counts.live > 0 ? `${counts.live} live now` : 'Matchday dashboard'}
+          {counts.live > 0 ? `${counts.live} live now` : 'No games live right now'}
         </div>
       </header>
 
@@ -218,7 +346,7 @@ export default function Overview() {
       </section>
 
       <section className="grid gap-4 xl:grid-cols-[1.4fr_1fr]">
-        <ChartCard title="Matchday fixtures" subtitle="Live scores, results and kick-off times in your local time">
+        <ChartCard title="Today's matches" subtitle="Live scores, upcoming fixtures and today's results">
           <div className="mb-4 flex items-center justify-between gap-3 border-b border-line pb-3 text-xs text-muted">
             <span>
               {fixtures.length === 1 ? '1 fixture' : `${fixtures.length} fixtures`} recorded today
@@ -232,6 +360,15 @@ export default function Overview() {
 
         <ChartCard title="Today's match status" subtitle="Breakdown across tracked competitions">
           <StatusRing counts={counts} />
+        </ChartCard>
+      </section>
+
+      <section className="grid gap-4 xl:grid-cols-2">
+        <ChartCard title="Upcoming matches" subtitle="Tomorrow's available fixtures">
+          <UpcomingList fixtures={today.data.upcoming} />
+        </ChartCard>
+        <ChartCard title="Recently finished" subtitle="Latest 5 completed results in Kipenga">
+          <FinishedList fixtures={today.data.finished} />
         </ChartCard>
       </section>
 
