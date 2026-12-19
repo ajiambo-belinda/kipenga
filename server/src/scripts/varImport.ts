@@ -76,12 +76,60 @@ async function plan() {
   console.log(`League ${league}, season ${season}: ${finished.length} finished matches, ${added} newly queued`)
 }
 
+async function planLocal() {
+  const league = num('league', 39)
+  const season = num('season', new Date().getUTCFullYear())
+  const label = `${season}/${String((season + 1) % 100).padStart(2, '0')}`
+  const matches = await prisma.match.findMany({
+    where: {
+      season: label,
+      status: 'FINISHED',
+      externalId: { not: null },
+      kickoffAt: { not: null },
+      competition: { externalId: league },
+    },
+    orderBy: { kickoffAt: 'desc' },
+    select: {
+      externalId: true,
+      kickoffAt: true,
+      homeGoals: true,
+      awayGoals: true,
+      homeTeam: { select: { name: true } },
+      awayTeam: { select: { name: true } },
+    },
+  })
+
+  let added = 0
+  for (const match of matches) {
+    if (match.externalId === null || match.kickoffAt === null) continue
+    const exists = await prisma.varFixture.findUnique({
+      where: { externalId: match.externalId },
+      select: { id: true },
+    })
+    if (exists) continue
+    await prisma.varFixture.create({
+      data: {
+        externalId: match.externalId,
+        leagueExternalId: league,
+        season,
+        kickoffAt: match.kickoffAt,
+        homeTeam: match.homeTeam.name,
+        awayTeam: match.awayTeam.name,
+        homeGoals: match.homeGoals,
+        awayGoals: match.awayGoals,
+      },
+    })
+    added++
+  }
+  console.log(`Local league ${league}, season ${label}: ${matches.length} finished matches, ${added} newly queued`)
+}
+
 // run: fetch events for queued matches, one request each, and keep only the VAR events
 async function run() {
   const limit = num('limit', 40)
   const pending = await prisma.varFixture.findMany({
     where: { eventsFetchedAt: null },
-    orderBy: [{ season: 'desc' }, { kickoffAt: 'asc' }],
+    orderBy: [{ season: 'desc' }, { kickoffAt: 'desc' }],
     take: limit,
   })
   console.log(`Fetching events for ${pending.length} matches...`)
@@ -127,9 +175,10 @@ async function status() {
 
 async function main() {
   if (mode === 'plan') await plan()
+  else if (mode === 'plan-local') await planLocal()
   else if (mode === 'run') await run()
   else if (mode === 'status') await status()
-  else console.log('Usage: tsx src/scripts/varImport.ts plan|run|status [--season=2024] [--league=39] [--limit=40]')
+  else console.log('Usage: tsx src/scripts/varImport.ts plan|plan-local|run|status [--season=2024] [--league=39] [--limit=40]')
 }
 
 main()

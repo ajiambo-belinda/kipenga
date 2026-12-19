@@ -32,7 +32,10 @@ export function startAutoSync() {
     console.log('[auto-sync] off (set AUTO_SYNC=true in .env to turn it on)')
     return
   }
-  console.log(`[auto-sync] on: today every ${MINUTES} min, yesterday and tomorrow every 12th run`)
+  console.log(
+    `[auto-sync] on: yesterday, today and tomorrow on startup; today every ${MINUTES} min, yesterday and tomorrow every 12th run`,
+  )
+  void run([utcDate(-1), utcDate(0), utcDate(1)])
   setInterval(() => {
     tick++
     const dates = [utcDate(0)]

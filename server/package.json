@@ -6,7 +6,8 @@
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
     "dev": "tsx watch src/index.ts",
-    "seed": "tsx src/seed.ts"
+    "seed": "tsx src/seed.ts",
+    "sync:fixtures": "tsx src/scripts/syncFixtures.ts"
   },
   "keywords": [],
   "author": "",

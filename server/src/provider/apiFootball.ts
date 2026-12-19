@@ -19,6 +19,24 @@ export type ProviderMatch = {
   awayTeam: { externalId: number; name: string }
 }
 
+export type FixtureEvent = {
+  minute: number | null
+  extra: number | null
+  type: string
+  detail: string
+  teamExternalId: number | null
+  teamName: string | null
+  playerName: string | null
+  assistName: string | null
+  comments: string | null
+}
+
+export type FixtureTeamStatistics = {
+  teamExternalId: number | null
+  teamName: string
+  statistics: { name: string; value: string | number | null }[]
+}
+
 let remainingToday: number | null = null
 
 export function getRemainingRequests() {
@@ -106,4 +124,34 @@ export async function getFixturesByDate(date: string): Promise<ProviderMatch[]> 
 export async function getLiveFixtures(): Promise<ProviderMatch[]> {
   const body = await request('fixtures', { live: 'all' })
   return (body.response ?? []).map(normalize)
+}
+
+export async function getFixtureEvents(fixtureId: number): Promise<FixtureEvent[]> {
+  const body = await request('fixtures/events', { fixture: fixtureId })
+  return (body.response ?? []).map((event: any) => ({
+    minute: event.time?.elapsed ?? null,
+    extra: event.time?.extra ?? null,
+    type: String(event.type ?? 'Event'),
+    detail: String(event.detail ?? 'Event recorded'),
+    teamExternalId: event.team?.id ?? null,
+    teamName: event.team?.name ?? null,
+    playerName: event.player?.name ?? null,
+    assistName: event.assist?.name ?? null,
+    comments: event.comments ?? null,
+  }))
+}
+
+export async function getFixtureStatistics(fixtureId: number): Promise<FixtureTeamStatistics[]> {
+  const body = await request('fixtures/statistics', { fixture: fixtureId })
+  return (body.response ?? []).map((team: any) => ({
+    teamExternalId: team.team?.id ?? null,
+    teamName: String(team.team?.name ?? 'Unknown team'),
+    statistics: (team.statistics ?? []).map((stat: any) => ({
+      name: String(stat.type ?? 'Other'),
+      value:
+        typeof stat.value === 'number' || typeof stat.value === 'string'
+          ? stat.value
+          : null,
+    })),
+  }))
 }

@@ -97,6 +97,93 @@ function Tally({ label, value }: { label: string; value: number }) {
   )
 }
 
+function DataMetric({
+  label,
+  value,
+  detail,
+}: {
+  label: string
+  value: string
+  detail: string
+}) {
+  return (
+    <div className="rounded-xl border border-line bg-page p-4">
+      <p className="m-0 text-xs font-bold uppercase tracking-[0.12em] text-muted">{label}</p>
+      <p className="m-0 mt-3 font-display text-2xl font-bold">{value}</p>
+      <p className="m-0 mt-1 text-xs text-muted">{detail}</p>
+    </div>
+  )
+}
+
+function MatchIntelligence({
+  teamA,
+  teamB,
+  h2h,
+}: {
+  teamA: string
+  teamB: string
+  h2h: HeadToHead
+}) {
+  const teamAName = teamA
+  const teamBName = teamB
+  const teamAPercent = h2h.played ? Math.round((h2h.teamAWins / h2h.played) * 100) : 0
+  const teamBPercent = h2h.played ? Math.round((h2h.teamBWins / h2h.played) * 100) : 0
+  const drawPercent = h2h.played ? Math.round((h2h.draws / h2h.played) * 100) : 0
+  const teamAGoals = h2h.played ? (h2h.teamAGoals / h2h.played).toFixed(1) : '0.0'
+  const teamBGoals = h2h.played ? (h2h.teamBGoals / h2h.played).toFixed(1) : '0.0'
+
+  return (
+    <section className="grid gap-4 xl:grid-cols-[1.55fr_1fr]">
+      <ChartCard
+        title="Team performance"
+        subtitle={`Based on the ${h2h.played} loaded head-to-head meetings`}
+      >
+        {h2h.played === 0 ? (
+          <p className="m-0 text-sm text-muted">Performance metrics need at least one loaded meeting.</p>
+        ) : (
+          <div className="space-y-5">
+            <div>
+              <div className="mb-2 flex items-center justify-between text-sm">
+                <span className="font-semibold">{teamAName}</span>
+                <span className="font-bold">{teamAPercent}% win rate</span>
+              </div>
+              <div className="h-2.5 overflow-hidden rounded-full bg-line">
+                <div className="h-full rounded-full bg-sidebar" style={{ width: `${teamAPercent}%` }} />
+              </div>
+            </div>
+            <div>
+              <div className="mb-2 flex items-center justify-between text-sm">
+                <span className="font-semibold">{teamBName}</span>
+                <span className="font-bold">{teamBPercent}% win rate</span>
+              </div>
+              <div className="h-2.5 overflow-hidden rounded-full bg-line">
+                <div className="h-full rounded-full bg-var" style={{ width: `${teamBPercent}%` }} />
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <Tally label={`${teamAName} goals/game`} value={Number(teamAGoals)} />
+              <Tally label="Draw rate" value={drawPercent} />
+              <Tally label={`${teamBName} goals/game`} value={Number(teamBGoals)} />
+            </div>
+            <p className="m-0 text-xs text-muted">
+              Historical record only. It does not predict the next match and is separate from live match statistics.
+            </p>
+          </div>
+        )}
+      </ChartCard>
+
+      <ChartCard title="Match-level data" subtitle="Provider coverage for this available history">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-1">
+          <DataMetric label="Possession" value="N/A" detail="Not in the saved match data" />
+          <DataMetric label="Shots" value="N/A" detail="Shot totals are not saved" />
+          <DataMetric label="Player ratings" value="N/A" detail="No player or rating feed" />
+          <DataMetric label="Expected goals" value="N/A" detail="No xG data source connected" />
+        </div>
+      </ChartCard>
+    </section>
+  )
+}
+
 export default function Analysis() {
   const [teamA, setTeamA] = useState('')
   const [teamB, setTeamB] = useState('')
@@ -164,6 +251,14 @@ export default function Analysis() {
             </>
           ))}
       </ChartCard>
+
+      {ready && h2h.data && h2h.data.played > 0 && (
+        <MatchIntelligence
+          teamA={nameOf(teamA)}
+          teamB={nameOf(teamB)}
+          h2h={h2h.data}
+        />
+      )}
 
       <TeamForm teams={teamList} />
 

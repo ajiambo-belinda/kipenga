@@ -8,8 +8,24 @@ import { getTeamForm, getSeasonSummaries } from './analysis/teamForm.js'
 import { answerQuestion } from './analysis/ask.js'
 import { getOverviewMatches } from './analysis/overviewMatches.js'
 import { startAutoSync } from './jobs/autoSync.js'
+import {
+  getFixtureEvents,
+  getFixtureStatistics,
+  type FixtureTeamStatistics,
+} from './provider/apiFootball.js'
 
 const app = express()
+type MatchCentreResponse = {
+  events: Awaited<ReturnType<typeof getFixtureEvents>> | null
+  statistics: {
+    home: FixtureTeamStatistics['statistics']
+    away: FixtureTeamStatistics['statistics']
+  } | null
+  errors: { events?: string; statistics?: string }
+  updatedAt: string
+  message: string | null
+}
+const matchCentreCache = new Map<number, { expiresAt: number; value: MatchCentreResponse }>()
 
 app.use(helmet())
 app.use(
@@ -81,6 +97,97 @@ app.get('/api/matches', async (req, res) => {
   res.json(matches)
 })
 
+app.get('/api/matches/:id/live-centre', async (req, res) => {
+  const id = Number(req.params.id)
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid match id' })
+    return
+  }
+
+  const match = await prisma.match.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      externalId: true,
+      status: true,
+      homeTeam: { select: { externalId: true, name: true } },
+      awayTeam: { select: { externalId: true, name: true } },
+    },
+  })
+  if (!match) {
+    res.status(404).json({ error: 'Match not found' })
+    return
+  }
+  if (match.externalId === null) {
+    res.json({
+      events: null,
+      statistics: null,
+      errors: {},
+      updatedAt: null,
+      message: 'Provider event and statistics data is unavailable for this match.',
+    })
+    return
+  }
+  if (match.status === 'SCHEDULED') {
+    res.json({
+      events: null,
+      statistics: null,
+      errors: {},
+      updatedAt: null,
+      message: 'Commentary and statistics will be available after kick-off, if covered by the provider.',
+    })
+    return
+  }
+
+  const cached = matchCentreCache.get(match.externalId)
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json(cached.value)
+    return
+  }
+
+  const [eventResult, statsResult] = await Promise.allSettled([
+    getFixtureEvents(match.externalId),
+    getFixtureStatistics(match.externalId),
+  ])
+  const errors: { events?: string; statistics?: string } = {}
+  const events = eventResult.status === 'fulfilled' ? eventResult.value : null
+  const providerStats = statsResult.status === 'fulfilled' ? statsResult.value : null
+
+  if (eventResult.status === 'rejected') {
+    errors.events = eventResult.reason instanceof Error ? eventResult.reason.message : 'Event request failed'
+    console.error(`[match-centre] events failed for fixture ${match.externalId}:`, eventResult.reason)
+  }
+  if (statsResult.status === 'rejected') {
+    errors.statistics = statsResult.reason instanceof Error ? statsResult.reason.message : 'Statistics request failed'
+    console.error(`[match-centre] statistics failed for fixture ${match.externalId}:`, statsResult.reason)
+  }
+
+  const homeStats = providerStats?.find(
+    (team) =>
+      (match.homeTeam.externalId !== null && team.teamExternalId === match.homeTeam.externalId) ||
+      team.teamName === match.homeTeam.name,
+  )
+  const awayStats = providerStats?.find(
+    (team) =>
+      (match.awayTeam.externalId !== null && team.teamExternalId === match.awayTeam.externalId) ||
+      team.teamName === match.awayTeam.name,
+  )
+  if (providerStats && providerStats.length > 0 && (!homeStats || !awayStats)) {
+    errors.statistics = 'Provider statistics could not be matched to both teams.'
+  }
+
+  const value = {
+    events,
+    statistics: homeStats && awayStats ? { home: homeStats.statistics, away: awayStats.statistics } : null,
+    errors,
+    updatedAt: new Date().toISOString(),
+    message: null,
+  }
+  const cacheDuration = match.status === 'LIVE' ? 5 * 60_000 : 24 * 60 * 60_000
+  matchCentreCache.set(match.externalId, { value, expiresAt: Date.now() + cacheDuration })
+  res.json(value)
+})
+
 app.get('/api/head-to-head', async (req, res) => {
   const teamA = Number(req.query.teamA)
   const teamB = Number(req.query.teamB)
@@ -135,6 +242,123 @@ app.get('/api/competitions', async (_req, res) => {
   res.json(competitions)
 })
 
+app.get('/api/competitions/:id/table', async (req, res) => {
+  const competitionId = Number(req.params.id)
+  const season = typeof req.query.season === 'string' ? req.query.season : ''
+  if (!Number.isSafeInteger(competitionId) || competitionId <= 0) {
+    res.status(400).json({ error: 'Invalid competition id' })
+    return
+  }
+  if (!/^\d{4}\/\d{2}$/.test(season)) {
+    res.status(400).json({ error: 'Provide a season such as 2026/27' })
+    return
+  }
+
+  const competition = await prisma.competition.findUnique({
+    where: { id: competitionId },
+    select: { id: true },
+  })
+  if (!competition) {
+    res.status(404).json({ error: 'Competition not found' })
+    return
+  }
+
+  const matches = await prisma.match.findMany({
+    where: {
+      competitionId,
+      season,
+      status: 'FINISHED',
+      homeGoals: { not: null },
+      awayGoals: { not: null },
+    },
+    orderBy: { matchDate: 'desc' },
+    select: {
+      matchDate: true,
+      homeGoals: true,
+      awayGoals: true,
+      homeTeam: { select: { id: true, name: true } },
+      awayTeam: { select: { id: true, name: true } },
+    },
+  })
+
+  type Standing = {
+    teamId: number
+    team: string
+    played: number
+    wins: number
+    draws: number
+    losses: number
+    goalsFor: number
+    goalsAgainst: number
+    points: number
+    form: ('W' | 'D' | 'L')[]
+  }
+  const standings = new Map<number, Standing>()
+  const getStanding = (teamId: number, team: string) => {
+    let row = standings.get(teamId)
+    if (!row) {
+      row = {
+        teamId,
+        team,
+        played: 0,
+        wins: 0,
+        draws: 0,
+        losses: 0,
+        goalsFor: 0,
+        goalsAgainst: 0,
+        points: 0,
+        form: [],
+      }
+      standings.set(teamId, row)
+    }
+    return row
+  }
+
+  for (const match of matches) {
+    if (match.homeGoals === null || match.awayGoals === null) continue
+    const home = getStanding(match.homeTeam.id, match.homeTeam.name)
+    const away = getStanding(match.awayTeam.id, match.awayTeam.name)
+    home.played++
+    away.played++
+    home.goalsFor += match.homeGoals
+    home.goalsAgainst += match.awayGoals
+    away.goalsFor += match.awayGoals
+    away.goalsAgainst += match.homeGoals
+
+    if (match.homeGoals > match.awayGoals) {
+      home.wins++
+      home.points += 3
+      away.losses++
+      home.form.push('W')
+      away.form.push('L')
+    } else if (match.homeGoals < match.awayGoals) {
+      away.wins++
+      away.points += 3
+      home.losses++
+      home.form.push('L')
+      away.form.push('W')
+    } else {
+      home.draws++
+      away.draws++
+      home.points++
+      away.points++
+      home.form.push('D')
+      away.form.push('D')
+    }
+  }
+
+  const table = [...standings.values()]
+    .map((row) => ({ ...row, goalDifference: row.goalsFor - row.goalsAgainst, form: row.form.slice(0, 5) }))
+    .sort(
+      (a, b) =>
+        b.points - a.points ||
+        b.goalDifference - a.goalDifference ||
+        b.goalsFor - a.goalsFor ||
+        a.team.localeCompare(b.team),
+    )
+  res.json(table)
+})
+
 app.get('/api/fixtures', async (req, res) => {
   const dateParam = typeof req.query.date === 'string' ? req.query.date : ''
   const date = /^\d{4}-\d{2}-\d{2}$/.test(dateParam) ? dateParam : new Date().toISOString().slice(0, 10)
@@ -166,6 +390,7 @@ app.get('/api/fixtures', async (req, res) => {
     orderBy: { kickoffAt: 'asc' },
     select: {
       id: true,
+      season: true,
       kickoffAt: true,
       status: true,
       statusShort: true,
