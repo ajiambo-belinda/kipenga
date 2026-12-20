@@ -5,13 +5,17 @@ import helmet from 'helmet'
 import { prisma } from './db.js'
 import { getHeadToHead } from './analysis/headToHead.js'
 import { getTeamForm, getSeasonSummaries } from './analysis/teamForm.js'
-import { answerQuestion } from './analysis/ask.js'
+import { answerQuestion, AskServiceError } from './analysis/ask.js'
 import { getOverviewMatches } from './analysis/overviewMatches.js'
 import { startAutoSync } from './jobs/autoSync.js'
 import {
   getFixtureEvents,
+  getFixtureLineups,
   getFixtureStatistics,
+  getTeamSquad,
+  type FixtureTeamLineup,
   type FixtureTeamStatistics,
+  type TeamSquad,
 } from './provider/apiFootball.js'
 
 const app = express()
@@ -21,11 +25,24 @@ type MatchCentreResponse = {
     home: FixtureTeamStatistics['statistics']
     away: FixtureTeamStatistics['statistics']
   } | null
-  errors: { events?: string; statistics?: string }
+  lineups: { home: FixtureTeamLineup; away: FixtureTeamLineup } | null
+  errors: { events?: string; statistics?: string; lineups?: string }
   updatedAt: string
   message: string | null
 }
 const matchCentreCache = new Map<number, { expiresAt: number; value: MatchCentreResponse }>()
+const teamSquadCache = new Map<
+  number,
+  {
+    expiresAt: number
+    value: {
+      team: { name: string; logo: string | null } | null
+      players: TeamSquad['players']
+      updatedAt: string | null
+      message: string | null
+    }
+  }
+>()
 
 app.use(helmet())
 app.use(
@@ -48,6 +65,197 @@ app.get('/api/teams', async (_req, res) => {
   res.json(teams)
 })
 
+app.get('/api/search', async (req, res) => {
+  const query = typeof req.query.q === 'string' ? req.query.q.trim() : ''
+  if (query.length < 2 || query.length > 80) {
+    res.status(400).json({ error: 'Search query must be between 2 and 80 characters' })
+    return
+  }
+
+  const contains = { contains: query, mode: 'insensitive' as const }
+  const [teams, matches, referees, incidents] = await Promise.all([
+    prisma.team.findMany({
+      where: { name: contains },
+      orderBy: { name: 'asc' },
+      take: 5,
+      select: { id: true, name: true, country: true },
+    }),
+    prisma.match.findMany({
+      where: {
+        OR: [
+          { homeTeam: { name: contains } },
+          { awayTeam: { name: contains } },
+          { competition: { is: { name: contains } } },
+        ],
+      },
+      orderBy: { matchDate: 'desc' },
+      take: 5,
+      select: {
+        id: true,
+        season: true,
+        matchDate: true,
+        kickoffAt: true,
+        status: true,
+        homeGoals: true,
+        awayGoals: true,
+        homeTeam: { select: { name: true } },
+        awayTeam: { select: { name: true } },
+      },
+    }),
+    prisma.match.findMany({
+      where: { referee: contains },
+      distinct: ['referee'],
+      orderBy: { referee: 'asc' },
+      take: 5,
+      select: { referee: true },
+    }),
+    prisma.varIncident.findMany({
+      where: {
+        OR: [
+          { detail: contains },
+          { teamName: contains },
+          { fixture: { is: { homeTeam: contains } } },
+          { fixture: { is: { awayTeam: contains } } },
+        ],
+      },
+      orderBy: [{ fixture: { kickoffAt: 'desc' } }, { minute: 'asc' }],
+      take: 5,
+      select: {
+        id: true,
+        minute: true,
+        extra: true,
+        detail: true,
+        fixture: {
+          select: {
+            season: true,
+            kickoffAt: true,
+            homeTeam: true,
+            awayTeam: true,
+          },
+        },
+      },
+    }),
+  ])
+
+  res.json([
+    ...teams.map((team) => ({
+      kind: 'team' as const,
+      id: String(team.id),
+      title: team.name,
+      detail: team.country ? `Team · ${team.country}` : 'Team',
+    })),
+    ...matches.map((match) => ({
+      kind: 'match' as const,
+      id: String(match.id),
+      date: (match.kickoffAt ?? match.matchDate).toISOString(),
+      title:
+        match.homeGoals !== null && match.awayGoals !== null
+          ? `${match.homeTeam.name} ${match.homeGoals}–${match.awayGoals} ${match.awayTeam.name}`
+          : `${match.homeTeam.name} vs ${match.awayTeam.name}`,
+      detail: `${match.season} · Saved status: ${match.status}`,
+    })),
+    ...referees.flatMap((item) =>
+      item.referee
+        ? [{ kind: 'referee' as const, id: item.referee, title: item.referee, detail: 'Referee profile' }]
+        : [],
+    ),
+    ...incidents.map((incident) => ({
+      kind: 'incident' as const,
+      id: String(incident.id),
+      season: incident.fixture.season,
+      title: `${incident.fixture.homeTeam} vs ${incident.fixture.awayTeam}`,
+      detail: `${incident.minute}${incident.extra ? `+${incident.extra}` : ''}′ · ${incident.detail} · Recorded event, not a verified ruling`,
+    })),
+  ])
+})
+
+app.get('/api/notifications', async (_req, res) => {
+  const now = new Date()
+  const nextDay = new Date(now.getTime() + 24 * 60 * 60 * 1000)
+  const recentWeek = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)
+  const [liveMatches, upcomingMatches, recentIncidents] = await Promise.all([
+    prisma.match.findMany({
+      where: { status: 'LIVE', kickoffAt: { gte: new Date(now.getTime() - 4 * 60 * 60 * 1000) } },
+      orderBy: { kickoffAt: 'desc' },
+      take: 5,
+      select: {
+        id: true,
+        kickoffAt: true,
+        minute: true,
+        homeGoals: true,
+        awayGoals: true,
+        homeTeam: { select: { name: true } },
+        awayTeam: { select: { name: true } },
+      },
+    }),
+    prisma.match.findMany({
+      where: { status: 'SCHEDULED', kickoffAt: { gte: now, lte: nextDay } },
+      orderBy: { kickoffAt: 'asc' },
+      take: 5,
+      select: {
+        id: true,
+        kickoffAt: true,
+        homeTeam: { select: { name: true } },
+        awayTeam: { select: { name: true } },
+      },
+    }),
+    prisma.varIncident.findMany({
+      where: { fixture: { kickoffAt: { gte: recentWeek, lte: now } } },
+      orderBy: [{ fixture: { kickoffAt: 'desc' } }, { minute: 'desc' }],
+      take: 5,
+      select: {
+        id: true,
+        minute: true,
+        detail: true,
+        fixture: {
+          select: {
+            season: true,
+            kickoffAt: true,
+            homeTeam: true,
+            awayTeam: true,
+          },
+        },
+      },
+    }),
+  ])
+
+  res.json([
+    ...liveMatches.flatMap((match) =>
+      match.kickoffAt
+        ? [{
+            id: `live-${match.id}`,
+            kind: 'live' as const,
+            title: `Saved live status · ${match.homeTeam.name} vs ${match.awayTeam.name}`,
+            detail: `${match.homeGoals ?? '—'}–${match.awayGoals ?? '—'} · ${match.minute ?? 'Live'}′`,
+            matchId: match.id,
+            kickoffAt: match.kickoffAt.toISOString(),
+          }]
+        : [],
+    ),
+    ...recentIncidents.map((incident) => ({
+      id: `incident-${incident.id}`,
+      kind: 'incident' as const,
+      title: `Recorded VAR event · ${incident.fixture.homeTeam} vs ${incident.fixture.awayTeam}`,
+      detail: `${incident.minute}′ · ${incident.detail} · Not a verified official ruling`,
+      incidentId: incident.id,
+      season: incident.fixture.season,
+      kickoffAt: incident.fixture.kickoffAt.toISOString(),
+    })),
+    ...upcomingMatches.flatMap((match) =>
+      match.kickoffAt
+        ? [{
+            id: `upcoming-${match.id}`,
+            kind: 'upcoming' as const,
+            title: `Kickoff soon · ${match.homeTeam.name} vs ${match.awayTeam.name}`,
+            detail: match.kickoffAt.toISOString(),
+            matchId: match.id,
+            kickoffAt: match.kickoffAt.toISOString(),
+          }]
+        : [],
+    ),
+  ])
+})
+
 app.get('/api/teams/:id/form', async (req, res) => {
   const id = Number(req.params.id)
   if (!Number.isInteger(id)) {
@@ -58,13 +266,28 @@ app.get('/api/teams/:id/form', async (req, res) => {
   res.json(await getTeamForm(id, limit))
 })
 
+app.get('/api/ask/status', (_req, res) => {
+  res.json({
+    configured: Boolean(process.env.OPENAI_API_KEY?.trim()),
+    model: process.env.OPENAI_MODEL?.trim() || 'gpt-4.1-mini',
+  })
+})
+
 app.post('/api/ask', async (req, res) => {
   const question = req.body?.question
   if (typeof question !== 'string' || question.trim().length === 0 || question.length > 500) {
     res.status(400).json({ error: 'Provide a question between 1 and 500 characters' })
     return
   }
-  res.json(await answerQuestion(question.trim()))
+  try {
+    res.json(await answerQuestion(question.trim(), req.body?.history))
+  } catch (error) {
+    if (error instanceof AskServiceError) {
+      res.status(error.statusCode).json({ error: error.message })
+      return
+    }
+    throw error
+  }
 })
 
 app.get('/api/teams/:id/seasons', async (req, res) => {
@@ -122,9 +345,10 @@ app.get('/api/matches/:id/live-centre', async (req, res) => {
     res.json({
       events: null,
       statistics: null,
+      lineups: null,
       errors: {},
       updatedAt: null,
-      message: 'Provider event and statistics data is unavailable for this match.',
+      message: 'Provider event, statistics and lineup data is unavailable for this match.',
     })
     return
   }
@@ -132,9 +356,10 @@ app.get('/api/matches/:id/live-centre', async (req, res) => {
     res.json({
       events: null,
       statistics: null,
+      lineups: null,
       errors: {},
       updatedAt: null,
-      message: 'Commentary and statistics will be available after kick-off, if covered by the provider.',
+      message: 'Lineups may be published closer to kick-off. Commentary and statistics may become available after kick-off, if covered by the provider.',
     })
     return
   }
@@ -145,13 +370,15 @@ app.get('/api/matches/:id/live-centre', async (req, res) => {
     return
   }
 
-  const [eventResult, statsResult] = await Promise.allSettled([
+  const [eventResult, statsResult, lineupResult] = await Promise.allSettled([
     getFixtureEvents(match.externalId),
     getFixtureStatistics(match.externalId),
+    getFixtureLineups(match.externalId),
   ])
-  const errors: { events?: string; statistics?: string } = {}
+  const errors: { events?: string; statistics?: string; lineups?: string } = {}
   const events = eventResult.status === 'fulfilled' ? eventResult.value : null
   const providerStats = statsResult.status === 'fulfilled' ? statsResult.value : null
+  const providerLineups = lineupResult.status === 'fulfilled' ? lineupResult.value : null
 
   if (eventResult.status === 'rejected') {
     errors.events = eventResult.reason instanceof Error ? eventResult.reason.message : 'Event request failed'
@@ -160,6 +387,10 @@ app.get('/api/matches/:id/live-centre', async (req, res) => {
   if (statsResult.status === 'rejected') {
     errors.statistics = statsResult.reason instanceof Error ? statsResult.reason.message : 'Statistics request failed'
     console.error(`[match-centre] statistics failed for fixture ${match.externalId}:`, statsResult.reason)
+  }
+  if (lineupResult.status === 'rejected') {
+    errors.lineups = lineupResult.reason instanceof Error ? lineupResult.reason.message : 'Lineup request failed'
+    console.error(`[match-centre] lineups failed for fixture ${match.externalId}:`, lineupResult.reason)
   }
 
   const homeStats = providerStats?.find(
@@ -175,10 +406,24 @@ app.get('/api/matches/:id/live-centre', async (req, res) => {
   if (providerStats && providerStats.length > 0 && (!homeStats || !awayStats)) {
     errors.statistics = 'Provider statistics could not be matched to both teams.'
   }
+  const homeLineup = providerLineups?.find(
+    (team) =>
+      (match.homeTeam.externalId !== null && team.teamExternalId === match.homeTeam.externalId) ||
+      team.teamName === match.homeTeam.name,
+  )
+  const awayLineup = providerLineups?.find(
+    (team) =>
+      (match.awayTeam.externalId !== null && team.teamExternalId === match.awayTeam.externalId) ||
+      team.teamName === match.awayTeam.name,
+  )
+  if (providerLineups && providerLineups.length > 0 && (!homeLineup || !awayLineup)) {
+    errors.lineups = 'Provider lineups could not be matched to both teams.'
+  }
 
   const value = {
     events,
     statistics: homeStats && awayStats ? { home: homeStats.statistics, away: awayStats.statistics } : null,
+    lineups: homeLineup && awayLineup ? { home: homeLineup, away: awayLineup } : null,
     errors,
     updatedAt: new Date().toISOString(),
     message: null,
@@ -438,9 +683,9 @@ app.get('/api/stats/seasons', async (_req, res) => {
 
 app.get('/api/clubs', async (_req, res) => {
   const rows = await prisma.$queryRaw<
-    { id: number; name: string; country: string | null; played: bigint }[]
+    { id: number; externalId: number | null; name: string; country: string | null; played: bigint }[]
   >`
-    SELECT t.id, t.name, t.country,
+    SELECT t.id, t."externalId", t.name, t.country,
       (SELECT COUNT(*) FROM "Match" m
         WHERE m.status = 'FINISHED'
           AND (m."homeTeamId" = t.id OR m."awayTeamId" = t.id)) AS played
@@ -448,6 +693,59 @@ app.get('/api/clubs', async (_req, res) => {
     ORDER BY t.name
   `
   res.json(rows.map((r) => ({ ...r, played: Number(r.played) })))
+})
+
+app.get('/api/teams/:id/squad', async (req, res) => {
+  const id = Number(req.params.id)
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid team id' })
+    return
+  }
+
+  const team = await prisma.team.findUnique({
+    where: { id },
+    select: { externalId: true, name: true },
+  })
+  if (!team) {
+    res.status(404).json({ error: 'Team not found' })
+    return
+  }
+  if (team.externalId === null) {
+    res.json({
+      team: { name: team.name, logo: null },
+      players: [],
+      updatedAt: null,
+      message: 'This club is not linked to a squad provider.',
+    })
+    return
+  }
+
+  const cached = teamSquadCache.get(id)
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json(cached.value)
+    return
+  }
+
+  try {
+    const squad = await getTeamSquad(team.externalId)
+    const value = {
+      team: squad ? { name: squad.teamName, logo: squad.logo } : { name: team.name, logo: null },
+      players: squad?.players ?? [],
+      updatedAt: new Date().toISOString(),
+      message: squad
+        ? squad.players.length > 0
+          ? null
+          : 'The provider has no current squad list for this club.'
+        : 'The provider has no current squad list for this club.',
+    }
+    teamSquadCache.set(id, { value, expiresAt: Date.now() + 24 * 60 * 60_000 })
+    res.json(value)
+  } catch (error) {
+    console.error(`[team-squad] provider request failed for team ${team.externalId}:`, error)
+    res.status(503).json({
+      error: error instanceof Error ? error.message : 'Current squad data is temporarily unavailable.',
+    })
+  }
 })
 
 app.get('/api/teams/:id', async (req, res) => {
@@ -523,6 +821,8 @@ app.get('/api/var/incidents', async (req, res) => {
   res.json(rows)
 })
 
+const FAN_JURY_VOTING_WINDOW_MS = 72 * 60 * 60 * 1000
+
 app.get('/api/fan-jury/incidents', async (req, res) => {
   const voterKey = typeof req.query.voterKey === 'string' ? req.query.voterKey.trim() : ''
   const limit = Math.min(Number(req.query.limit) || 30, 100)
@@ -537,9 +837,10 @@ app.get('/api/fan-jury/incidents', async (req, res) => {
       teamName: true,
       detail: true,
       votes: {
-        where: voterKey ? { voterKey } : {},
+        where: { voterKey },
         select: { choice: true },
       },
+      createdAt: true,
       fixture: {
         select: {
           season: true,
@@ -553,12 +854,17 @@ app.get('/api/fan-jury/incidents', async (req, res) => {
     },
   })
 
-  const incidentIds = incidents.map((incident) => incident.id)
-  const groupedVotes = await prisma.fanVote.groupBy({
-    by: ['incidentId', 'choice'],
-    where: { incidentId: { in: incidentIds } },
-    _count: { _all: true },
-  })
+  const now = Date.now()
+  const closedIncidentIds = incidents
+    .filter((incident) => now >= incident.createdAt.getTime() + FAN_JURY_VOTING_WINDOW_MS)
+    .map((incident) => incident.id)
+  const groupedVotes = closedIncidentIds.length
+    ? await prisma.fanVote.groupBy({
+        by: ['incidentId', 'choice'],
+        where: { incidentId: { in: closedIncidentIds } },
+        _count: { _all: true },
+      })
+    : []
 
   const counts = new Map<number, { agree: number; disagree: number }>()
   for (const vote of groupedVotes) {
@@ -576,7 +882,18 @@ app.get('/api/fan-jury/incidents', async (req, res) => {
       teamName: incident.teamName,
       detail: incident.detail,
       fixture: incident.fixture,
-      counts: counts.get(incident.id) ?? { agree: 0, disagree: 0 },
+      openedAt: incident.createdAt.toISOString(),
+      closesAt: new Date(incident.createdAt.getTime() + FAN_JURY_VOTING_WINDOW_MS).toISOString(),
+      status:
+        now >= incident.createdAt.getTime() + FAN_JURY_VOTING_WINDOW_MS ? 'closed' : 'open',
+      counts:
+        now >= incident.createdAt.getTime() + FAN_JURY_VOTING_WINDOW_MS
+          ? counts.get(incident.id) ?? { agree: 0, disagree: 0 }
+          : null,
+      totalVotes:
+        now >= incident.createdAt.getTime() + FAN_JURY_VOTING_WINDOW_MS
+          ? (counts.get(incident.id)?.agree ?? 0) + (counts.get(incident.id)?.disagree ?? 0)
+          : null,
       myVote: voterKey ? incident.votes[0]?.choice ?? null : null,
     })),
   )
@@ -587,12 +904,25 @@ app.post('/api/fan-jury/vote', async (req, res) => {
   const choice = req.body?.choice
   const voterKey = typeof req.body?.voterKey === 'string' ? req.body.voterKey.trim() : ''
 
-  if (!Number.isInteger(incidentId) || !['agree', 'disagree'].includes(choice)) {
+  if (!Number.isSafeInteger(incidentId) || incidentId <= 0 || !['agree', 'disagree'].includes(choice)) {
     res.status(400).json({ error: 'A valid incident and vote choice are required' })
     return
   }
   if (!/^[a-zA-Z0-9-]{16,80}$/.test(voterKey)) {
     res.status(400).json({ error: 'A valid voter key is required' })
+    return
+  }
+
+  const incident = await prisma.varIncident.findUnique({
+    where: { id: incidentId },
+    select: { createdAt: true },
+  })
+  if (!incident) {
+    res.status(404).json({ error: 'Incident not found' })
+    return
+  }
+  if (Date.now() >= incident.createdAt.getTime() + FAN_JURY_VOTING_WINDOW_MS) {
+    res.status(410).json({ error: 'Voting is closed for this case' })
     return
   }
 
@@ -613,44 +943,184 @@ app.post('/api/fan-jury/vote', async (req, res) => {
 
 app.get('/api/referees', async (_req, res) => {
   const rows = await prisma.$queryRaw<
-    { referee: string; matches: bigint; yellows: bigint; reds: bigint; first_season: string; last_season: string }[]
+    {
+      referee: string
+      matches: bigint
+      yellow_matches: bigint
+      yellows: bigint
+      red_matches: bigint
+      reds: bigint
+      first_season: string
+      last_season: string
+    }[]
   >`
     SELECT referee,
       COUNT(*) AS matches,
-      SUM("homeYellow" + "awayYellow") AS yellows,
-      SUM("homeRed" + "awayRed") AS reds,
+      COUNT(*) FILTER (WHERE "homeYellow" IS NOT NULL AND "awayYellow" IS NOT NULL) AS yellow_matches,
+      COALESCE(SUM("homeYellow" + "awayYellow") FILTER (
+        WHERE "homeYellow" IS NOT NULL AND "awayYellow" IS NOT NULL
+      ), 0) AS yellows,
+      COUNT(*) FILTER (WHERE "homeRed" IS NOT NULL AND "awayRed" IS NOT NULL) AS red_matches,
+      COALESCE(SUM("homeRed" + "awayRed") FILTER (
+        WHERE "homeRed" IS NOT NULL AND "awayRed" IS NOT NULL
+      ), 0) AS reds,
       MIN(season) AS first_season,
       MAX(season) AS last_season
     FROM "Match"
     WHERE referee IS NOT NULL
       AND status = 'FINISHED'
-      AND "homeYellow" IS NOT NULL AND "awayYellow" IS NOT NULL
-      AND "homeRed" IS NOT NULL AND "awayRed" IS NOT NULL
     GROUP BY referee
     ORDER BY COUNT(*) DESC, referee
   `
+
+  // The E0 CSV seed contains Premier League-only rows; provider-synced rows carry Competition relations.
+  const competitionRows = await prisma.$queryRaw<
+    { referee: string; competition: string; country: string }[]
+  >`
+    SELECT DISTINCT m.referee,
+      COALESCE(c.name, 'Premier League') AS competition,
+      COALESCE(c.country, 'England') AS country
+    FROM "Match" m
+    LEFT JOIN "Competition" c ON c.id = m."competitionId"
+    WHERE m.referee IS NOT NULL AND m.status = 'FINISHED'
+    ORDER BY m.referee, competition
+  `
+
+  const competitionsByReferee = new Map<string, { name: string; country: string }[]>()
+  for (const row of competitionRows) {
+    const items = competitionsByReferee.get(row.referee) ?? []
+    items.push({ name: row.competition, country: row.country })
+    competitionsByReferee.set(row.referee, items)
+  }
+
   const round = (n: number) => Math.round(n * 100) / 100
   const referees = rows.map((r) => {
     const matches = Number(r.matches)
+    const yellowMatches = Number(r.yellow_matches)
+    const redMatches = Number(r.red_matches)
+    const assignedCompetitions = competitionsByReferee.get(r.referee) ?? []
     return {
       referee: r.referee,
       matches,
-      yellowsPerMatch: round(Number(r.yellows) / matches),
-      redsPerMatch: round(Number(r.reds) / matches),
+      yellowCards: Number(r.yellows),
+      yellowMatches,
+      yellowsPerMatch: yellowMatches ? round(Number(r.yellows) / yellowMatches) : null,
+      redCards: Number(r.reds),
+      redMatches,
+      redsPerMatch: redMatches ? round(Number(r.reds) / redMatches) : null,
+      refereeCountry: null,
+      competitions: assignedCompetitions,
       firstSeason: r.first_season,
       lastSeason: r.last_season,
     }
   })
   const totalMatches = rows.reduce((s, r) => s + Number(r.matches), 0)
+  const totalYellowMatches = rows.reduce((s, r) => s + Number(r.yellow_matches), 0)
   const totalYellows = rows.reduce((s, r) => s + Number(r.yellows), 0)
+  const totalRedMatches = rows.reduce((s, r) => s + Number(r.red_matches), 0)
   const totalReds = rows.reduce((s, r) => s + Number(r.reds), 0)
   res.json({
     average: {
       matches: totalMatches,
-      yellowsPerMatch: totalMatches ? round(totalYellows / totalMatches) : 0,
-      redsPerMatch: totalMatches ? round(totalReds / totalMatches) : 0,
+      yellowCards: totalYellows,
+      yellowMatches: totalYellowMatches,
+      yellowsPerMatch: totalYellowMatches ? round(totalYellows / totalYellowMatches) : null,
+      redCards: totalReds,
+      redMatches: totalRedMatches,
+      redsPerMatch: totalRedMatches ? round(totalReds / totalRedMatches) : null,
     },
     referees,
+  })
+})
+
+app.get('/api/referees/:name', async (req, res) => {
+  const referee = typeof req.params.name === 'string' ? req.params.name.trim() : ''
+  if (!referee) {
+    res.status(400).json({ error: 'A referee name is required' })
+    return
+  }
+
+  const requestedLimit = req.query.limit === undefined ? 25 : Number(req.query.limit)
+  const offset = req.query.offset === undefined ? 0 : Number(req.query.offset)
+  if (
+    !Number.isInteger(requestedLimit) ||
+    requestedLimit < 1 ||
+    requestedLimit > 100 ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0
+  ) {
+    res.status(400).json({ error: 'Limit must be 1–100 and offset must be a non-negative integer' })
+    return
+  }
+
+  const where = { referee, status: 'FINISHED' }
+  const limit = requestedLimit
+  const [matchCount, matches, externalMatches] = await Promise.all([
+    prisma.match.count({ where }),
+    prisma.match.findMany({
+      where,
+      orderBy: { matchDate: 'desc' },
+      skip: offset,
+      take: limit,
+      select: {
+        id: true,
+        externalId: true,
+        season: true,
+        matchDate: true,
+        homeGoals: true,
+        awayGoals: true,
+        homeYellow: true,
+        awayYellow: true,
+        homeRed: true,
+        awayRed: true,
+        competition: { select: { name: true, country: true } },
+        homeTeam: { select: { name: true } },
+        awayTeam: { select: { name: true } },
+      },
+    }),
+    prisma.match.findMany({
+      where: { ...where, externalId: { not: null } },
+      select: { externalId: true },
+    }),
+  ])
+  const externalIds = externalMatches.flatMap((match) =>
+    match.externalId === null ? [] : [match.externalId],
+  )
+  const varIncidents = externalIds.length
+    ? await prisma.varIncident.findMany({
+        where: { fixture: { externalId: { in: externalIds } } },
+        orderBy: [{ fixture: { kickoffAt: 'desc' } }, { minute: 'asc' }],
+        take: 100,
+        select: {
+          id: true,
+          minute: true,
+          extra: true,
+          teamName: true,
+          detail: true,
+          fixture: {
+            select: {
+              kickoffAt: true,
+              homeTeam: true,
+              awayTeam: true,
+            },
+          },
+        },
+      })
+    : []
+
+  res.json({
+    referee,
+    refereeCountry: null,
+    matchCount,
+    penaltyAwards: null,
+    penaltyDataAvailable: false,
+    matches: matches.map((match) => ({
+      ...match,
+      competition: match.competition ?? { name: 'Premier League', country: 'England' },
+    })),
+    varIncidents,
+    limit,
+    offset,
   })
 })
 

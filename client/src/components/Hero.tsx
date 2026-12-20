@@ -16,8 +16,8 @@ export default function Hero() {
         </h1>
 
         <p className="mx-auto mt-5 max-w-2xl text-lg leading-relaxed text-muted">
-          Compare teams head to head, check their recent form and see how their seasons stack
-          up, all from real match data. VAR insights and an AI assistant are on the way.
+          Explore team form and head-to-head records, review recorded VAR incidents, and ask
+          Kipenga’s AI assistant about football and saved match data.
         </p>
 
         <div className="mt-10 flex flex-wrap justify-center gap-4">

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import ChartCard from './components/ChartCard'
+import TeamBadge from './components/TeamBadge'
 import { getJson } from './lib/api'
 
 type Team = { id: number; name: string }
@@ -71,6 +72,7 @@ export function FormChips({ form }: { form: Result[] }) {
 
 export default function TeamForm({ teams }: { teams: Team[] }) {
   const [teamId, setTeamId] = useState('')
+  const selectedTeam = teams.find((team) => String(team.id) === teamId)
 
   const form = useQuery({
     queryKey: ['form', teamId],
@@ -90,14 +92,17 @@ export default function TeamForm({ teams }: { teams: Team[] }) {
     >
       <label className="flex flex-col gap-1">
         Team
-        <select value={teamId} onChange={(e) => setTeamId(e.target.value)} className="min-w-52 max-w-xs">
-          <option value="">Choose a team</option>
-          {teams.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-            </option>
-          ))}
-        </select>
+        <span className="flex items-center gap-2">
+          {selectedTeam && <TeamBadge teamId={selectedTeam.id} teamName={selectedTeam.name} size="sm" />}
+          <select value={teamId} onChange={(e) => setTeamId(e.target.value)} className="min-w-52 max-w-xs">
+            <option value="">Choose a team</option>
+            {teams.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </span>
       </label>
 
       {teamId !== '' && form.isLoading && <p className="mt-4 text-sm">Loading form...</p>}
@@ -130,7 +135,12 @@ export default function TeamForm({ teams }: { teams: Team[] }) {
                 {form.data.matches.map((m) => (
                   <tr key={m.id}>
                     <td>{formatDate(m.matchDate)}</td>
-                    <td className="font-semibold">{m.opponent}</td>
+                    <td>
+                      <span className="flex items-center gap-2 font-semibold">
+                        <TeamBadge teamName={m.opponent} size="sm" />
+                        {m.opponent}
+                      </span>
+                    </td>
                     <td>{m.isHome ? 'Home' : 'Away'}</td>
                     <td className="font-display font-bold">
                       {m.gf} - {m.ga}

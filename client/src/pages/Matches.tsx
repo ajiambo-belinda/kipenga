@@ -1,8 +1,9 @@
 import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { getJson } from '../lib/api'
 import { useQuery } from '@tanstack/react-query'
+import TeamBadge from '../components/TeamBadge'
 import { localDate, hoursAheadOfUtc } from '../lib/dates'
-import ChartCard from '../components/ChartCard'
 
 type Fixture = {
   id: number
@@ -59,6 +60,8 @@ type Standing = {
   form: ('W' | 'D' | 'L')[]
 }
 
+type MatchFilter = 'all' | 'live' | 'results' | 'upcoming'
+
 async function fetchFixtures(date: string, competitionId: string): Promise<Fixture[]> {
   const params = new URLSearchParams({ date, offset: String(hoursAheadOfUtc) })
   if (competitionId !== 'all') params.set('competitionId', competitionId)
@@ -95,27 +98,68 @@ function groupByCompetition(fixtures: Fixture[]) {
   return [...groups.values()].sort((a, b) => a.tier - b.tier || a.title.localeCompare(b.title))
 }
 
-function StatusBadge({ f }: { f: Fixture }) {
+function StatusBadge({ f, dark = false }: { f: Fixture; dark?: boolean }) {
   if (f.status === 'LIVE') {
     const label = f.statusShort === 'HT' ? 'HT' : f.minute ? `${f.minute}'` : 'LIVE'
     return <span className="rounded bg-live px-2 py-0.5 text-xs font-bold text-sidebar">{label}</span>
   }
   if (f.status === 'FINISHED') {
-    return <span className="text-xs font-semibold text-muted">FT</span>
+    return <span className={`text-xs font-semibold ${dark ? 'text-on-dark/55' : 'text-muted'}`}>FT</span>
   }
   if (f.status === 'POSTPONED') {
     return <span className="rounded bg-accent px-2 py-0.5 text-xs font-bold text-sidebar">PST</span>
   }
   if (f.status === 'CANCELLED') {
-    return <span className="text-xs font-semibold text-muted">CANC</span>
+    return <span className={`text-xs font-semibold ${dark ? 'text-on-dark/45' : 'text-muted'}`}>CANC</span>
   }
-  return <span className="text-sm font-semibold text-ink">{formatTime(f.kickoffAt)}</span>
+  return (
+    <span className={`text-xs font-semibold ${dark ? 'text-on-dark/70' : 'text-ink'}`}>
+      {formatTime(f.kickoffAt)}
+    </span>
+  )
+}
+
+type PlayerContribution = { name: string; team: string; goals: number; assists: number }
+
+function getPlayerContributions(events: MatchEvent[] | null | undefined) {
+  const players = new Map<string, PlayerContribution>()
+  for (const event of events ?? []) {
+    const detail = `${event.type} ${event.detail}`
+    if (!/goal/i.test(detail) || /cancel|disallow|overturn/i.test(detail)) continue
+
+    for (const [name, contribution] of [
+      [event.playerName, 'goals'],
+      [event.assistName, 'assists'],
+    ] as const) {
+      if (!name) continue
+      const key = `${name}|${event.teamName ?? ''}`
+      const player = players.get(key) ?? {
+        name,
+        team: event.teamName ?? '',
+        goals: 0,
+        assists: 0,
+      }
+      player[contribution] += 1
+      players.set(key, player)
+    }
+  }
+  return [...players.values()].sort(
+    (a, b) => b.goals + b.assists - (a.goals + a.assists) || b.goals - a.goals || a.name.localeCompare(b.name),
+  )
 }
 
 export default function Matches() {
-  const [date, setDate] = useState(() => localDate(0))
+  const [searchParams] = useSearchParams()
+  const requestedDate = searchParams.get('date')
+  const requestedMatchId = Number(searchParams.get('matchId'))
+  const [date, setDate] = useState(() =>
+    requestedDate && /^\d{4}-\d{2}-\d{2}$/.test(requestedDate) ? requestedDate : localDate(0),
+  )
   const [competitionId, setCompetitionId] = useState('all')
-  const [selectedMatchId, setSelectedMatchId] = useState<number | null>(null)
+  const [selectedMatchId, setSelectedMatchId] = useState<number | null>(() =>
+    Number.isSafeInteger(requestedMatchId) && requestedMatchId > 0 ? requestedMatchId : null,
+  )
+  const [matchFilter, setMatchFilter] = useState<MatchFilter>('all')
 
   const {
     data: competitions = [],
@@ -132,11 +176,18 @@ export default function Matches() {
     refetchInterval: 60_000,
   })
 
-  const groups = groupByCompetition(data ?? [])
+  const allFixtures = data ?? []
+  const visibleFixtures = allFixtures.filter((fixture) => {
+    if (matchFilter === 'live') return fixture.status === 'LIVE'
+    if (matchFilter === 'results') return fixture.status === 'FINISHED'
+    if (matchFilter === 'upcoming') return fixture.status === 'SCHEDULED'
+    return true
+  })
+  const groups = groupByCompetition(visibleFixtures)
   const selectedFixture =
-    data?.find((fixture) => fixture.id === selectedMatchId) ??
-    data?.find((fixture) => fixture.status === 'LIVE') ??
-    data?.[0] ??
+    visibleFixtures.find((fixture) => fixture.id === selectedMatchId) ??
+    visibleFixtures.find((fixture) => fixture.status === 'LIVE') ??
+    visibleFixtures[0] ??
     null
 
   const matchCentre = useQuery({
@@ -160,11 +211,23 @@ export default function Matches() {
   const selectedCompetition =
     competitions.find((competition) => String(competition.id) === tableCompetitionId) ??
     selectedFixture?.competition
-  const liveCount = (data ?? []).filter((fixture) => fixture.status === 'LIVE').length
+  const liveCount = allFixtures.filter((fixture) => fixture.status === 'LIVE').length
+  const resultCount = allFixtures.filter((fixture) => fixture.status === 'FINISHED').length
+  const upcomingCount = allFixtures.filter((fixture) => fixture.status === 'SCHEDULED').length
+  const playerContributions = getPlayerContributions(matchCentre.data?.events)
+  const playerPanels = [
+    { title: 'Top scorers', value: (player: PlayerContribution) => player.goals, label: 'goals' },
+    { title: 'Assists', value: (player: PlayerContribution) => player.assists, label: 'assists' },
+    {
+      title: 'Goals + assists',
+      value: (player: PlayerContribution) => player.goals + player.assists,
+      label: 'contributions',
+    },
+  ]
 
   return (
     <div className="space-y-4">
-      <header className="flex flex-col justify-between gap-4 rounded-2xl bg-sidebar p-5 text-on-dark sm:flex-row sm:items-center">
+      <header className="flex flex-col justify-between gap-4 rounded-2xl bg-night p-5 text-on-dark sm:flex-row sm:items-center">
         <div>
           <p className="m-0 text-xs font-bold uppercase tracking-[0.16em] text-live">
             Kipenga · Match Centre
@@ -184,7 +247,7 @@ export default function Matches() {
         </div>
       </header>
 
-      <nav aria-label="Match Centre sections" className="flex gap-5 overflow-x-auto border-b border-line px-2 text-sm font-semibold">
+      <nav aria-label="Match Centre sections" className="flex gap-5 overflow-x-auto rounded-t-xl bg-sidebar px-4 text-sm font-semibold">
         {[
           ['Matches', '#match-list'],
           ['Overview', '#selected-match'],
@@ -193,13 +256,13 @@ export default function Matches() {
           ['Commentary', '#match-commentary'],
           ['Players', '#player-insights'],
         ].map(([label, target]) => (
-          <a key={target} href={target} className="shrink-0 border-b-2 border-transparent py-3 text-muted hover:border-sidebar hover:text-ink">
+          <a key={target} href={target} className="shrink-0 border-b-2 border-transparent py-3 text-on-dark/55 hover:border-live hover:text-on-dark">
             {label}
           </a>
         ))}
       </nav>
 
-      <div className="flex flex-wrap items-end gap-3 rounded-2xl border border-line bg-card p-3">
+      <div className="flex flex-wrap items-end gap-3 rounded-b-2xl bg-sidebar p-4 text-on-dark">
         {[
           { label: 'Yesterday', date: localDate(-1) },
           { label: 'Today', date: localDate(0) },
@@ -212,34 +275,42 @@ export default function Matches() {
             onClick={() => {
               setDate(tab.date)
               setCompetitionId('all')
+              setMatchFilter('all')
+              setSelectedMatchId(null)
             }}
             className={
               date === tab.date
-                ? 'rounded-lg bg-chocolate px-4 py-2 text-sm font-bold text-page'
-                : 'rounded-lg border border-line bg-card px-4 py-2 text-sm font-semibold text-ink hover:bg-white'
+                ? 'rounded-lg bg-live px-4 py-2 text-sm font-bold text-sidebar'
+                : 'rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-sm font-semibold text-on-dark hover:bg-white/10'
             }
           >
             {tab.label}
           </button>
         ))}
 
-        <label className="flex flex-col gap-1 text-sm font-semibold">
+        <label className="flex flex-col gap-1 text-sm font-semibold text-on-dark/70">
           Choose date
           <input
             type="date"
             value={date}
-            onChange={(event) => setDate(event.target.value)}
-            className="rounded-lg border border-line bg-card px-3 py-2 font-normal"
+            onChange={(event) => {
+              setDate(event.target.value)
+              setSelectedMatchId(null)
+            }}
+            className="rounded-lg border border-white/10 bg-white/5 px-3 py-2 font-normal text-on-dark [color-scheme:dark]"
           />
         </label>
 
-        <label className="flex flex-col gap-1 text-sm font-semibold">
+        <label className="flex flex-col gap-1 text-sm font-semibold text-on-dark/70">
           Competition
           <select
             value={competitionId}
-            onChange={(event) => setCompetitionId(event.target.value)}
+            onChange={(event) => {
+              setCompetitionId(event.target.value)
+              setSelectedMatchId(null)
+            }}
             disabled={competitionsLoading || Boolean(competitionsError)}
-            className="min-w-52 rounded-lg border border-line bg-card px-3 py-2 font-normal"
+            className="min-w-52 rounded-lg border border-white/10 bg-white/5 px-3 py-2 font-normal text-on-dark"
           >
             <option value="all">All competitions</option>
             {competitions.map((competition) => (
@@ -251,11 +322,41 @@ export default function Matches() {
         </label>
       </div>
 
+      <div aria-label="Filter matches by status" className="flex gap-2 overflow-x-auto rounded-xl bg-night p-2">
+        {([
+          { key: 'all', label: 'All', count: allFixtures.length },
+          { key: 'live', label: 'Live', count: liveCount },
+          { key: 'results', label: 'Results', count: resultCount },
+          { key: 'upcoming', label: 'Upcoming', count: upcomingCount },
+        ] as const).map((filter) => (
+          <button
+            key={filter.key}
+            type="button"
+            aria-pressed={matchFilter === filter.key}
+            onClick={() => {
+              setMatchFilter(filter.key)
+              setSelectedMatchId(null)
+            }}
+            className={`shrink-0 rounded-lg px-4 py-2 text-sm font-semibold transition-colors ${
+              matchFilter === filter.key
+                ? 'bg-live text-sidebar'
+                : 'text-on-dark/65 hover:bg-white/10 hover:text-on-dark'
+            }`}
+          >
+            {filter.label} <span className="ml-1 opacity-70">{filter.count}</span>
+          </button>
+        ))}
+      </div>
+
       {competitionsError && (
-        <p className="mt-4 text-sm text-red-700">Could not load competitions. Please try again later.</p>
+        <p role="alert" className="mt-4 text-sm text-red-700">Could not load competitions. Please try again later.</p>
       )}
-      {isLoading && <p className="mt-6">Loading matches...</p>}
-      {error && <p className="mt-6">Something went wrong. Is the server running?</p>}
+      {isLoading && <p className="mt-6 text-sm text-muted">Loading matches…</p>}
+      {error && (
+        <p role="alert" className="mt-6 text-sm text-red-700">
+          Could not load matches. {error instanceof Error ? error.message : 'Please try again.'}
+        </p>
+      )}
       {!isLoading && !error && groups.length === 0 && (
         <p className="mt-6 text-muted">
           {competitionId === 'all'
@@ -265,44 +366,55 @@ export default function Matches() {
       )}
 
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(240px,0.85fr)_minmax(340px,1.3fr)_minmax(280px,1fr)]">
-        <section id="match-list" className="overflow-hidden rounded-2xl border border-line bg-card">
-          <header className="flex items-center justify-between border-b border-line px-4 py-3">
+        <section id="match-list" className="min-w-0 overflow-hidden rounded-2xl border border-white/10 bg-night text-on-dark">
+          <header className="flex items-center justify-between border-b border-white/10 px-4 py-3">
             <h2 className="m-0 text-base">Matchday fixtures</h2>
-            <span className="rounded-full bg-page px-2 py-1 text-xs font-bold">{data?.length ?? 0}</span>
+            <span className="rounded-full bg-white/10 px-2 py-1 text-xs font-bold">{visibleFixtures.length}</span>
           </header>
           <div className="max-h-[42rem] overflow-y-auto">
             {groups.map((group) => (
               <section key={group.title}>
-                <h3 className="m-0 border-b border-line bg-page/70 px-4 py-2 text-xs font-bold uppercase tracking-wide">
+                <h3 className="m-0 border-b border-white/10 bg-white/5 px-4 py-2 text-xs font-bold uppercase tracking-wide text-on-dark/55">
                   {group.title}
                 </h3>
                 <ul className="m-0 list-none p-0">
                   {group.items.map((fixture) => (
-                    <li key={fixture.id} className="border-b border-line last:border-b-0">
+                    <li key={fixture.id} className="border-b border-white/10 last:border-b-0">
                       <button
                         type="button"
                         aria-pressed={selectedFixture?.id === fixture.id}
                         onClick={() => setSelectedMatchId(fixture.id)}
                         className={`grid w-full grid-cols-[3.5rem_minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 px-3 py-3 text-left ${
-                          selectedFixture?.id === fixture.id ? 'bg-sidebar text-on-dark' : 'hover:bg-page'
+                          selectedFixture?.id === fixture.id
+                            ? 'bg-white/10 text-on-dark'
+                            : 'text-on-dark/80 hover:bg-white/5'
                         }`}
                       >
-                        <StatusBadge f={fixture} />
-                        <span className="truncate text-right text-sm font-semibold">{fixture.homeTeam.name}</span>
+                        <StatusBadge f={fixture} dark />
+                        <span className="flex min-w-0 items-center justify-end gap-1">
+                          <TeamBadge teamId={fixture.homeTeam.id} teamName={fixture.homeTeam.name} size="sm" />
+                          <span className="truncate text-sm font-semibold">{fixture.homeTeam.name}</span>
+                        </span>
                         <span className="font-display text-sm font-bold tabular-nums">
                           {fixture.status === 'LIVE' || fixture.status === 'FINISHED'
                             ? `${fixture.homeGoals ?? 0}–${fixture.awayGoals ?? 0}`
                             : 'v'}
                         </span>
-                        <span className="truncate text-sm font-semibold">{fixture.awayTeam.name}</span>
+                        <span className="flex min-w-0 items-center gap-1">
+                          <TeamBadge teamId={fixture.awayTeam.id} teamName={fixture.awayTeam.name} size="sm" />
+                          <span className="truncate text-sm font-semibold">{fixture.awayTeam.name}</span>
+                        </span>
                       </button>
                     </li>
                   ))}
                 </ul>
               </section>
             ))}
-            {groups.length === 0 && !isLoading && (
-              <p className="m-0 p-4 text-sm text-muted">No fixtures for this date and competition.</p>
+            {isLoading && <p className="m-0 p-4 text-sm text-on-dark/60">Loading fixtures…</p>}
+            {groups.length === 0 && !isLoading && !error && (
+              <p className="m-0 p-4 text-sm text-on-dark/60">
+                No fixtures match these date, competition and status filters.
+              </p>
             )}
           </div>
         </section>
@@ -310,7 +422,7 @@ export default function Matches() {
         <div className="space-y-4">
           {selectedFixture ? (
             <>
-              <section id="selected-match" className="rounded-2xl bg-sidebar p-5 text-on-dark">
+              <section id="selected-match" className="rounded-2xl bg-night p-5 text-on-dark">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="m-0 text-xs font-bold uppercase tracking-[0.14em] text-live">
@@ -320,17 +432,34 @@ export default function Matches() {
                       {selectedFixture.competition?.country ?? 'Competition'} · {selectedFixture.season}
                     </p>
                   </div>
-                  <StatusBadge f={selectedFixture} />
+                  <StatusBadge f={selectedFixture} dark />
                 </div>
-                <div className="mt-6 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3">
-                  <span className="truncate text-right font-semibold">{selectedFixture.homeTeam.name}</span>
+                <div className="mt-6 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 sm:gap-4">
+                  <div className="min-w-0 text-center">
+                    <span className="flex justify-center">
+                      <TeamBadge teamId={selectedFixture.homeTeam.id} teamName={selectedFixture.homeTeam.name} size="lg" />
+                    </span>
+                    <p className="mb-0 mt-2 truncate text-sm font-semibold">{selectedFixture.homeTeam.name}</p>
+                  </div>
                   <span className="font-display text-3xl font-bold tabular-nums">
                     {selectedFixture.status === 'LIVE' || selectedFixture.status === 'FINISHED'
                       ? `${selectedFixture.homeGoals ?? 0}–${selectedFixture.awayGoals ?? 0}`
                       : 'v'}
                   </span>
-                  <span className="truncate font-semibold">{selectedFixture.awayTeam.name}</span>
+                  <div className="min-w-0 text-center">
+                    <span className="flex justify-center">
+                      <TeamBadge teamId={selectedFixture.awayTeam.id} teamName={selectedFixture.awayTeam.name} size="lg" />
+                    </span>
+                    <p className="mb-0 mt-2 truncate text-sm font-semibold">{selectedFixture.awayTeam.name}</p>
+                  </div>
                 </div>
+                <p className="m-0 mt-4 text-center text-xs text-on-dark/55">
+                  {new Date(selectedFixture.kickoffAt).toLocaleDateString('en-GB', {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric',
+                  })} · {formatTime(selectedFixture.kickoffAt)}
+                </p>
                 {matchCentre.data?.updatedAt && (
                   <p className="m-0 mt-4 text-xs text-on-dark/60">
                     Events and stats checked{' '}
@@ -344,40 +473,63 @@ export default function Matches() {
               </section>
 
               <div id="match-statistics">
-                <ChartCard title="Match statistics" subtitle="Home and away provider stats">
-                  {matchCentre.isLoading && <p className="m-0 text-sm text-muted">Loading statistics…</p>}
+                <section className="rounded-2xl border border-white/10 bg-night p-4 text-on-dark">
+                  <header className="mb-4 flex items-start justify-between gap-3">
+                    <div>
+                      <h2 className="m-0 text-base">Match statistics</h2>
+                      <p className="m-0 mt-1 text-xs text-on-dark/55">Home vs away · provider data</p>
+                    </div>
+                    <span className="text-xs font-bold uppercase tracking-wide text-live">Stats</span>
+                  </header>
+                  {matchCentre.isLoading && <p className="m-0 text-sm text-on-dark/60">Loading statistics…</p>}
                   {matchCentre.error && (
-                    <p role="alert" className="m-0 text-sm text-red-700">
+                    <p role="alert" className="m-0 text-sm text-red-300">
                       Could not load match details. {matchCentre.error.message}
                     </p>
                   )}
                   {matchCentre.data?.message && (
-                    <p className="m-0 text-sm text-muted">{matchCentre.data.message}</p>
+                    <p className="m-0 text-sm text-on-dark/60">{matchCentre.data.message}</p>
                   )}
                   {matchCentre.data?.errors.statistics && (
-                    <p role="alert" className="m-0 text-sm text-red-700">
+                    <p role="alert" className="m-0 text-sm text-red-300">
                       Statistics unavailable: {matchCentre.data.errors.statistics}
                     </p>
                   )}
                   {matchCentre.data?.statistics ? (
-                    <div className="space-y-1">
-                      <div className="grid grid-cols-[1fr_minmax(5rem,1.3fr)_1fr] gap-2 pb-1 text-[10px] font-bold uppercase tracking-wide text-muted">
-                        <span className="truncate text-right">{selectedFixture.homeTeam.name}</span>
-                        <span className="text-center">Stat</span>
-                        <span className="truncate">{selectedFixture.awayTeam.name}</span>
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-[1fr_auto_1fr] gap-2 text-[10px] font-bold uppercase tracking-wide text-on-dark/45">
+                        <span className="flex min-w-0 items-center gap-1">
+                          <TeamBadge teamId={selectedFixture.homeTeam.id} teamName={selectedFixture.homeTeam.name} size="sm" />
+                          <span className="truncate">{selectedFixture.homeTeam.name}</span>
+                        </span>
+                        <span>Match stat</span>
+                        <span className="flex min-w-0 items-center justify-end gap-1">
+                          <span className="truncate text-right">{selectedFixture.awayTeam.name}</span>
+                          <TeamBadge teamId={selectedFixture.awayTeam.id} teamName={selectedFixture.awayTeam.name} size="sm" />
+                        </span>
                       </div>
-                      {matchCentre.data.statistics.home.map((stat, index) => {
+                      {matchCentre.data.statistics.home.slice(0, 8).map((stat, index) => {
                         const awayStat = matchCentre.data?.statistics?.away.find(
                           (item) => item.name === stat.name,
                         )
+                        const homeValue = Number(String(stat.value ?? '').replace(/[% ,]/g, ''))
+                        const awayValue = Number(String(awayStat?.value ?? '').replace(/[% ,]/g, ''))
+                        const total = (Number.isFinite(homeValue) ? homeValue : 0) +
+                          (Number.isFinite(awayValue) ? awayValue : 0)
+                        const homeWidth = total > 0
+                          ? ((Number.isFinite(homeValue) ? homeValue : 0) / total) * 100
+                          : 50
                         return (
-                          <div
-                            key={`${stat.name}-${index}`}
-                            className="grid grid-cols-[1fr_minmax(5rem,1.3fr)_1fr] items-center gap-2 border-b border-line py-1.5 last:border-b-0"
-                          >
-                            <span className="text-right text-xs font-bold">{stat.value ?? '—'}</span>
-                            <span className="text-center text-[11px] text-muted">{stat.name}</span>
-                            <span className="text-xs font-bold">{awayStat?.value ?? '—'}</span>
+                          <div key={`${stat.name}-${index}`}>
+                            <div className="mb-1 grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-xs">
+                              <span className="font-bold">{stat.value ?? '—'}</span>
+                              <span className="text-center text-on-dark/65">{stat.name}</span>
+                              <span className="text-right font-bold">{awayStat?.value ?? '—'}</span>
+                            </div>
+                            <div className="flex h-1.5 overflow-hidden rounded-full bg-white/10">
+                              <span className="bg-live" style={{ width: `${homeWidth}%` }} />
+                              <span className="flex-1 bg-accent" />
+                            </div>
                           </div>
                         )
                       })}
@@ -387,40 +539,50 @@ export default function Matches() {
                     !matchCentre.error &&
                     !matchCentre.data?.errors.statistics &&
                     !matchCentre.data?.message && (
-                      <p className="m-0 text-sm text-muted">
+                      <p className="m-0 text-sm text-on-dark/60">
                         No statistics are available for this fixture from the provider.
                       </p>
                     )
                   )}
-                </ChartCard>
+                </section>
               </div>
             </>
           ) : (
-            <div id="selected-match" className="rounded-2xl border border-line bg-card p-5 text-sm text-muted">
-              Select a fixture to see its score, commentary and statistics.
+            <div id="selected-match" className="rounded-2xl border border-white/10 bg-night p-5 text-sm text-on-dark/60">
+              {isLoading
+                ? 'Loading the selected fixture…'
+                : error
+                  ? 'Match details are unavailable because the fixture list could not be loaded.'
+                  : 'Select a fixture to see its score, commentary and statistics.'}
             </div>
           )}
         </div>
 
-        <section id="league-table" className="overflow-hidden rounded-2xl border border-line bg-card">
-          <header className="border-b border-line px-4 py-3">
+        <section id="league-table" className="min-w-0 overflow-hidden rounded-2xl border border-white/10 bg-night text-on-dark">
+          <header className="border-b border-white/10 px-4 py-3">
             <h2 className="m-0 text-base">{selectedCompetition?.name ?? 'League table'}</h2>
-            <p className="m-0 mt-1 text-xs text-muted">
+            <p className="m-0 mt-1 text-xs text-on-dark/55">
               {tableSeason} · calculated from saved finished matches
             </p>
           </header>
-          {table.isLoading && <p className="m-0 p-4 text-sm text-muted">Loading table…</p>}
+          {table.isLoading && <p className="m-0 p-4 text-sm text-on-dark/60">Loading table…</p>}
+          {!selectedFixture && isLoading && (
+            <p className="m-0 p-4 text-sm text-on-dark/60">League table will load with the selected match.</p>
+          )}
+          {!selectedFixture && !isLoading && !error && (
+            <p className="m-0 p-4 text-sm text-on-dark/60">Select a match to see its competition table.</p>
+          )}
           {table.error && (
-            <p role="alert" className="m-0 p-4 text-sm text-red-700">
+            <p role="alert" className="m-0 p-4 text-sm text-red-300">
               Could not load the competition table.
             </p>
           )}
           {table.data && table.data.length === 0 && (
-            <p className="m-0 p-4 text-sm text-muted">No finished results are saved for this season yet.</p>
+            <p className="m-0 p-4 text-sm text-on-dark/60">No finished results are saved for this season yet.</p>
           )}
           {table.data && table.data.length > 0 && (
             <div className="overflow-x-auto">
-              <table className="m-0 w-full border-0 text-xs">
+              <table className="m-0 w-full border-0 !bg-transparent text-xs text-on-dark [&_td]:border-white/10 [&_td]:text-on-dark [&_th]:border-white/10 [&_th]:text-on-dark/45">
                 <thead>
                   <tr>
                     <th>#</th>
@@ -431,11 +593,14 @@ export default function Matches() {
                   </tr>
                 </thead>
                 <tbody>
-                  {table.data.map((row, index) => (
+                  {table.data.slice(0, 10).map((row, index) => (
                     <tr key={row.teamId}>
                       <td className="font-bold">{index + 1}</td>
                       <td className="min-w-28">
-                        <span className="font-semibold">{row.team}</span>
+                        <span className="flex items-center gap-1 font-semibold">
+                          <TeamBadge teamId={row.teamId} teamName={row.team} size="sm" />
+                          <span>{row.team}</span>
+                        </span>
                         <span className="mt-1 flex gap-1">
                           {row.form.map((result, formIndex) => (
                             <span
@@ -460,73 +625,148 @@ export default function Matches() {
                   ))}
                 </tbody>
               </table>
+              {table.data.length > 10 && (
+                <p className="m-0 border-t border-white/10 px-4 py-3 text-xs text-on-dark/55">
+                  Showing the top 10 of {table.data.length} teams.
+                </p>
+              )}
             </div>
           )}
         </section>
 
-        <div id="match-commentary" className="xl:col-span-2">
-          <ChartCard
-            title="Commentary & key events"
-            subtitle="Goals, cards, substitutions and VAR events reported by the provider"
-          >
-            {matchCentre.isLoading && <p className="m-0 text-sm text-muted">Loading match events…</p>}
+        <section id="match-commentary" className="xl:col-span-3 rounded-2xl border border-white/10 bg-night p-4 text-on-dark">
+          <header className="mb-3">
+            <h2 className="m-0 text-base">Commentary & key events</h2>
+            <p className="m-0 mt-1 text-xs text-on-dark/55">
+              Goals, cards, substitutions and VAR events reported by the provider
+            </p>
+          </header>
+            {matchCentre.isLoading && <p className="m-0 text-sm text-on-dark/60">Loading match events…</p>}
+            {!selectedFixture && isLoading && (
+              <p className="m-0 text-sm text-on-dark/60">Loading a fixture before requesting its events…</p>
+            )}
+            {!selectedFixture && !isLoading && !error && (
+              <p className="m-0 text-sm text-on-dark/60">Select a fixture to see its event timeline.</p>
+            )}
             {matchCentre.error && (
-              <p role="alert" className="m-0 text-sm text-red-700">
+              <p role="alert" className="m-0 text-sm text-red-300">
                 Could not load match events. {matchCentre.error.message}
               </p>
             )}
             {matchCentre.data?.message && (
-              <p className="m-0 text-sm text-muted">{matchCentre.data.message}</p>
+              <p className="m-0 text-sm text-on-dark/60">{matchCentre.data.message}</p>
             )}
             {matchCentre.data?.errors.events && (
-              <p role="alert" className="m-0 text-sm text-red-700">
+              <p role="alert" className="m-0 text-sm text-red-300">
                 Match events unavailable: {matchCentre.data.errors.events}
               </p>
             )}
             {matchCentre.data?.events && matchCentre.data.events.length > 0 && (
-              <ol className="m-0 grid list-none gap-x-6 p-0 sm:grid-cols-2">
+              <ol className="m-0 grid list-none gap-x-6 p-0 md:grid-cols-2">
                 {matchCentre.data.events.map((event, index) => (
-                  <li key={`${event.minute}-${event.type}-${index}`} className="flex gap-3 border-b border-line py-3">
-                    <span className="w-12 shrink-0 pt-0.5 text-sm font-bold">{eventMinute(event)}</span>
-                    <div>
+                  <li key={`${event.minute}-${event.type}-${index}`} className="flex gap-3 border-b border-white/10 py-3">
+                    <span className="w-12 shrink-0 pt-0.5 text-sm font-bold text-live">{eventMinute(event)}</span>
+                    <div className="min-w-0">
                       <p className="m-0 text-sm font-bold">
                         {event.detail}
                         {event.type !== 'Event' && (
-                          <span className="ml-2 text-xs font-medium text-muted">{event.type}</span>
+                          <span className="ml-2 text-xs font-medium text-on-dark/50">{event.type}</span>
                         )}
                       </p>
                       {(event.playerName || event.assistName || event.teamName) && (
-                        <p className="m-0 mt-1 text-xs text-muted">
-                          {[event.playerName, event.assistName && `Assist: ${event.assistName}`, event.teamName]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </p>
+                        <div className="m-0 mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-on-dark/60">
+                          {event.playerName && <span>{event.playerName}</span>}
+                          {event.assistName && <span>Assist: {event.assistName}</span>}
+                          {event.teamName && (
+                            <span className="inline-flex items-center gap-1">
+                              <TeamBadge teamName={event.teamName} size="sm" />
+                              {event.teamName}
+                            </span>
+                          )}
+                        </div>
                       )}
-                      {event.comments && <p className="m-0 mt-1 text-sm">{event.comments}</p>}
+                      {event.comments && <p className="m-0 mt-1 text-sm text-on-dark/70">{event.comments}</p>}
                     </div>
                   </li>
                 ))}
               </ol>
             )}
             {matchCentre.data?.events?.length === 0 && (
-              <p className="m-0 text-sm text-muted">
+              <p className="m-0 text-sm text-on-dark/60">
                 No key events were returned for this fixture. Commentary is limited to provider event data.
               </p>
             )}
             {matchCentre.data?.events === null && !matchCentre.data.message && (
-              <p className="m-0 text-sm text-muted">Event commentary is not available for this fixture.</p>
+              <p className="m-0 text-sm text-on-dark/60">Event commentary is not available for this fixture.</p>
             )}
-          </ChartCard>
-        </div>
+        </section>
 
-        <div id="player-insights" className="xl:col-span-1">
-          <ChartCard title="Player insights" subtitle="Scorers · assists · team of the week">
-            <p className="m-0 text-sm text-muted">
-              Season-wide player rankings and line-ups are not available in the saved data yet. Player
-              names appear in this match’s event timeline when the provider supplies them.
-            </p>
-          </ChartCard>
-        </div>
+        <section id="player-insights" className="xl:col-span-3 rounded-2xl border border-white/10 bg-night p-4 text-on-dark">
+          <header className="mb-4">
+            <h2 className="m-0 text-base">Player contributions</h2>
+            <p className="m-0 mt-1 text-xs text-on-dark/55">Selected match · provider-reported goal events</p>
+          </header>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {playerPanels.map((panel) => {
+              const ranked = playerContributions
+                .filter((player) => panel.value(player) > 0)
+                .sort((a, b) => panel.value(b) - panel.value(a) || a.name.localeCompare(b.name))
+                .slice(0, 3)
+              return (
+                <section key={panel.title} className="rounded-xl bg-white/5 p-3">
+                  <h3 className="m-0 text-sm font-bold">{panel.title}</h3>
+                  {isLoading || matchCentre.isLoading ? (
+                    <p className="m-0 mt-3 text-xs text-on-dark/55">Loading player events…</p>
+                  ) : error ? (
+                    <p className="m-0 mt-3 text-xs text-on-dark/55">Player events are unavailable until matches load.</p>
+                  ) : !selectedFixture ? (
+                    <p className="m-0 mt-3 text-xs text-on-dark/55">Select a match to see player events.</p>
+                  ) : matchCentre.error ? (
+                    <p role="alert" className="m-0 mt-3 text-xs text-red-300">
+                      Could not load player events. {matchCentre.error.message}
+                    </p>
+                  ) : matchCentre.data?.errors.events ? (
+                    <p role="alert" className="m-0 mt-3 text-xs text-red-300">
+                      Goal events unavailable: {matchCentre.data.errors.events}
+                    </p>
+                  ) : ranked.length ? (
+                    <ol className="m-0 mt-3 list-none space-y-3 p-0">
+                      {ranked.map((player, index) => (
+                        <li key={`${player.name}-${player.team}`}>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-sm font-semibold">
+                              <span className="mr-2 text-xs text-live">{index + 1}</span>
+                              {player.name}
+                            </span>
+                            <span className="shrink-0 rounded bg-live px-2 py-0.5 text-xs font-bold text-sidebar">
+                              {panel.value(player)}
+                            </span>
+                          </div>
+                          {player.team && (
+                            <p className="m-0 mt-1 flex items-center gap-1 pl-5 text-xs text-on-dark/55">
+                              <TeamBadge teamName={player.team} size="sm" />
+                              {player.team}
+                            </p>
+                          )}
+                        </li>
+                      ))}
+                    </ol>
+                  ) : (
+                    <p className="m-0 mt-3 text-xs text-on-dark/55">
+                      No {panel.label} reported for this match.
+                    </p>
+                  )}
+                </section>
+              )
+            })}
+            <section className="rounded-xl bg-white/5 p-3">
+              <h3 className="m-0 text-sm font-bold">Team of the week</h3>
+              <p className="m-0 mt-3 text-xs text-on-dark/55">
+                Season-wide player ratings and team-of-the-week selections are not available from the current data feed.
+              </p>
+            </section>
+          </div>
+        </section>
       </div>
     </div>
   )
