@@ -6,8 +6,19 @@
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
     "dev": "tsx watch src/index.ts",
+    "start": "prisma migrate deploy && npm run seed:competitions && tsx src/index.ts",
+    "build": "npm run db:generate && tsc --noEmit",
+    "db:generate": "prisma generate",
+    "seed:competitions": "tsx src/scripts/seedCompetitions.ts",
     "seed": "tsx src/seed.ts",
     "sync:fixtures": "tsx src/scripts/syncFixtures.ts"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.1",
+    "effect": "3.22.6"
   },
   "keywords": [],
   "author": "",
@@ -21,15 +32,15 @@
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "helmet": "^8.3.0",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "prisma": "^7.10.1",
+    "tsx": "^4.23.16"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.6",
     "@types/pg": "^8.23.1",
-    "prisma": "^7.10.1",
-    "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }
 }

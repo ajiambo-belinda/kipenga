@@ -19,6 +19,12 @@ import {
 } from './provider/apiFootball.js'
 
 const app = express()
+const clientOrigins = new Set(
+  (process.env.CLIENT_ORIGIN ?? '')
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean),
+)
 type MatchCentreResponse = {
   events: Awaited<ReturnType<typeof getFixtureEvents>> | null
   statistics: {
@@ -49,7 +55,7 @@ app.use(
   cors({
     origin: (origin, callback) => {
       const isLocalDevOrigin = origin && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)
-      const isConfiguredClientOrigin = origin && origin === process.env.CLIENT_ORIGIN
+      const isConfiguredClientOrigin = origin && clientOrigins.has(origin)
       callback(null, !origin || Boolean(isLocalDevOrigin || isConfiguredClientOrigin))
     },
   }),

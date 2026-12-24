@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: kipenga-api
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: CLIENT_ORIGIN
+        sync: false
+      - key: API_FOOTBALL_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        value: gpt-4.1-mini
+      - key: AUTO_SYNC
+        value: "false"
+      - key: AUTO_SYNC_MINUTES
+        value: "30"
